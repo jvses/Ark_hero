@@ -1,0 +1,25 @@
+EMUELEC:~/roms/ports/arkhero # systemctl stop emustation
+cd /storage/roms/ports/arkhero
+for d in kmsdrm offscreen dummy; do
+  echo "== $d"; SDL_VIDEO_DRIVER=$d SDL_LOGGING=all /storage/roms/ports/arkhero/arkhero.aarch64 2>&1 | head -15
+done
+systemctl start emustation
+== kmsdrm
+[video] SDL_InitSubSystem(VIDEO) falhou: kmsdrm not available
+== offscreen
+===== Ark Hero =====
+SDL compilado : 3.4.16
+SDL runtime   : 3.4.16 (SDL-release-3.4.16-0-gfa2c02bb6)
+video disp.   : wayland x11 kmsdrm offscreen dummy evdev
+video em uso  : offscreen
+render disp.  : opengl opengles2 vulkan gpu software
+[video] SDL_CreateWindow falhou: eglQueryDevicesEXT is missing (EXT_device_enumeration not supported by the drivers?)
+== dummy
+===== Ark Hero =====
+SDL compilado : 3.4.16
+SDL runtime   : 3.4.16 (SDL-release-3.4.16-0-gfa2c02bb6)
+video disp.   : wayland x11 kmsdrm offscreen dummy evdev
+video em uso  : dummy
+render disp.  : opengl opengles2 vulkan gpu software
+[video] SDL_CreateWindow falhou: OpenGL support is either not configured in SDL or not available in current SDL video driver (dummy) or platform
+

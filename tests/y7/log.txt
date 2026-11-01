@@ -1,0 +1,1 @@
+[video] SDL_InitSubSystem(VIDEO) falhou: No available video device
