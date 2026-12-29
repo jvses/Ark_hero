@@ -13,6 +13,7 @@
 #define NOTA_ABERTA  0x02   /* nota aberta (sem traste): no modo controle, qualquer botão */
 #define NOTA_TAP     0x04   /* tap: não precisa de palhetada */
 #define NOTA_HOPO    0x08   /* hammer-on / pull-off: não precisa de palhetada */
+#define NOTA_SP_PERDIDA 0x10   /* estado da partida: a frase de star power dela foi perdida (um erro) */
 
 typedef enum {
     NOTA_PENDENTE,

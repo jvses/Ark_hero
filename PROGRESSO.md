@@ -23,7 +23,10 @@ a direção do João. Cada etapa é testada no R36S antes do commit.
 | 6 | Tela de jogadores, contas, modo guitarra | feita, testada no PC com guitarra |
 | 6b | Menus pela guitarra, jogadores presos ao aparelho, perfis por conta | feita, testada no PC (commit `1dca057`); falta o game stick |
 | 6c | Distribuição: pacote do PortMaster, build do Windows, release 0.1.0 | feita; testada no PC e num Windows (commit `81ea5db`) |
-| 7 | Modo prática: seções, A-B, velocidade; despausar volta 2 s; licença GPL-3.0, créditos, manual | **feita; falta testar** |
+| 7 | Modo prática: seções, A-B, velocidade; despausar volta 2 s; licença GPL-3.0, créditos, manual | feita; testada no PC e no R36S (commit `122f07b`) |
+| 7b | Y7 (EmuELEC, Amlogic): backend de vídeo `mali` na SDL3 | feita; testada no Y7 (controle e guitarra) |
+| 8 | Ajustes depois do Y7: FPS e VSync, memória das músicas, pausa repetida, prática no mesmo tom, whammy das guitarras, cores do star power | **feita; falta testar** |
+| 8b | Silenciar o instrumento ao errar (faixas separadas), som de erro em loop com os sons de eliw777, áudio puxado por callback | **feita; falta testar** |
 | depois | Lua (`config.lua`, `regras.lua`), calibração de áudio e vídeo, cache da biblioteca | |
 
 ---
@@ -1490,6 +1493,429 @@ arquivo, o jogo cria uma a cada 8 compassos ("Compasso 1", "Compasso 9"...).
 
 ---
 
+## Etapa 7b: o Y7 com EmuELEC, backend de vídeo "mali" na SDL3 (2026-10-31)
+
+### Pedido
+
+- Depois de testar a etapa 7 no R36S e no PC (prática e despausar
+  funcionando), o jogo foi para o Y7, com EmuELEC 4.8, e não abriu. Vieram
+  os arquivos de diagnóstico em `tests/y7/` (pegos por SSH) e, depois, a
+  saída de mais alguns comandos e um port SDL2 que roda no Y7 (o sip2,
+  "Space Invaders Part 2"), para comparar.
+- Primeiro, só o diagnóstico, sem mexer em código. Depois: baixar o código
+  do backend Mali, adaptar para a SDL3 como um patch, compilar e documentar.
+
+### O que os diagnósticos mostraram
+
+- O Y7 é um Amlogic g12a (S905X2/Y2/D2) com GPU Mali-G31 (`libMali.dvalin`),
+  kernel 4.9. Não tem `/dev/dri`: nada de KMS/DRM. Só o framebuffer
+  (`/dev/fb0`, 1920x1080, 32 bits) e o driver fechado da Mali
+  (`/dev/mali0`, `libMali.so`, que também é a `libEGL.so.1` e a
+  `libGLESv2.so.2` do sistema).
+- A SDL3 do pacote não tinha como abrir a tela: `kmsdrm` precisa de
+  `/dev/dri`; `offscreen` pede uma função de EGL que a Mali não tem; `dummy`
+  não tem OpenGL. O jogo saía com "No available video device".
+- O SDL2 do EmuELEC desenha por um backend `mali`. O sip2 mostra: a tela de
+  instruções dele (`controls.aarch64`, SDL2 com o renderer comum) apareceu no
+  Y7. O jogo dele ficou parado nessa imagem porque desenha com OpenGL de PC
+  pelo gl4es, o que não é o nosso caso.
+- Som: o ALSA padrão do Y7 (`softvol` → `dmix` em `hw:0,0`, 44100 Hz) toca;
+  o sip2 tocou por ele.
+
+### O que foi feito
+
+**De onde veio o backend:** o SDL2 oficial não tem backend `mali` (baixei a
+2.32.10 e conferi: os backends dele são kmsdrm, vivante, raspberry,
+offscreen...). Ele é um patch que o próprio EmuELEC aplica:
+`packages/multimedia/SDL2/patches/Amlogic/0001-mali-fbdev-add-driver.patch`,
+o driver `mali-fbdev` de memeka (do Odroid C1). O tarball do SDL2 saiu de
+`third_party/src/` (não serviu para nada); o patch do EmuELEC ficou guardado
+em `third_party/patches/sdl3/origem/`, como referência.
+
+**O patch para a SDL3** (`third_party/patches/sdl3/0001-mali-fbdev-video-driver.patch`):
+- os 4 arquivos do backend (`src/video/mali-fbdev/`), escritos de novo na
+  API da SDL3, tomando como modelo o backend `vivante` (o parente mais
+  próximo que a SDL3 manteve): funções que devolvem `bool`,
+  `device->internal`, `SDL_AddBasicVideoDisplay`, e o backend "só tela
+  cheia", com a janela do tamanho da tela;
+- o EGL é o comum da SDL3 (`SDL_EGL_LoadLibrary` com o display padrão,
+  `SDL_EGL_CreateSurface` com a "janela" da Mali, que é só o tamanho da
+  tela); a SDL carrega a `libEGL.so.1` do sistema na hora, nada é ligado;
+- ele só começa se existir `/dev/mali0` ou `/dev/mali`, e vem depois do
+  `kmsdrm` na lista: no R36S (e em qualquer aparelho com `/dev/dri`) nada
+  muda; num aparelho sem Mali ele recusa e a SDL segue para o próximo;
+- dois consertos do original: o `ioctl` que dobra a altura do framebuffer
+  recebia a struct por valor (agora, um ponteiro, e só se precisar); e o
+  `system("setterm ...")` ao fechar saiu;
+- a opção `SDL_MALI` no CMake (desligada por padrão) e a checagem
+  `CheckMali()`;
+- a licença é a zlib da SDL, com os cabeçalhos originais e a marca de
+  "versão alterada". O `LICENSE.SDL3.txt` do pacote do console avisa que a
+  SDL3 dele tem o patch.
+
+**O build** (`tools/container_build.sh`): nos builds Linux, aplica os
+patches de `third_party/patches/sdl3/` e liga `-DSDL_MALI=ON`. A assinatura
+dos patches fica em `third_party/sdl3-<arch>/.patches`: mudou, a SDL3 é
+recompilada sozinha. No fim, o build lista os backends de vídeo da SDL3 do
+pacote. O Windows não muda.
+
+**O jogo:** nenhuma mudança. Ele já pede OpenGL ES 2, cria a janela com
+`SDL_WINDOW_OPENGL`, usa o renderer `opengles2` e desenha em 640x480 com
+ampliação (no Y7, 1920x1080 com faixas nas laterais). O `log.txt` mostra
+`video em uso`: no Y7 deve ser `mali`.
+
+**Documentação:** `third_party/patches/sdl3/README.md` (origem, o que
+mudou, como conferir, o que fazer ao atualizar a SDL3), README, BUILD.md
+(camada 3, release, problemas comuns, mapa).
+
+### Testes
+
+- A SDL3 com o patch compila no PC (x86_64) e no docker arm64 sem nenhum
+  aviso nos arquivos novos (os 18 avisos do build são de dentro da SDL3, no
+  `SDL_hidapi_switch.c`, os mesmos de antes). O resumo do configure mostra
+  `Video drivers: dummy kmsdrm(dynamic) mali offscreen wayland x11`.
+- A ordem dos backends: `wayland x11 kmsdrm mali offscreen dummy evdev`.
+- Sem GPU Mali (no PC e no container arm64), forçar `SDL_VIDEO_DRIVER=mali`
+  dá "mali not available", e sem forçar a SDL segue para o próximo. O
+  binário arm64 abre normalmente com outro backend.
+- Os 51 testes passam no arm64 (docker) e no Windows (wine). O build do
+  Windows não mudou (a SDL3 dele continua sem patch, e não foi recompilada).
+- A SDL3 em cache: o segundo build viu a assinatura dos patches igual e não
+  recompilou.
+- O `dist/arkhero.zip` leva a `libSDL3.so.0` com o `mali`, e o
+  `LICENSE.SDL3.txt` dele avisa do patch. A glibc exigida continua 2.34.
+- **Não testado: o backend desenhando de verdade.** Isso só dá para ver no
+  Y7: aqui não existe o driver da Mali.
+
+### Como testar no Y7
+
+- Instalar o `dist/arkhero.zip` novo (ou só trocar `arkhero/libs.aarch64/` e
+  o `arkhero.aarch64`). Rodar pelo menu Ports.
+- O `log.txt` deve mostrar `video em uso : mali` e `render em uso :
+  opengles2`, e o FPS a cada 5 s.
+- Se a tela ficar preta: por SSH, com o frontend parado
+  (`systemctl stop emustation`), rodar
+  `cd /storage/roms/ports/arkhero && SDL_VIDEO_DRIVER=mali ./arkhero.aarch64`
+  e trazer a saída.
+- Conferir também: o som, o controle, sair com Select + Start (a tela do
+  EmulationStation tem de voltar) e o FPS numa música difícil.
+- No R36S: o log deve continuar com `video em uso : kmsdrm`.
+
+### Pendências
+
+- O teste no Y7.
+- Se der certo: dizer na thread de teste do PortMaster que o port roda em
+  EmuELEC com Amlogic (ele traz a própria SDL3, com o backend), e acrescentar
+  isso no README do port.
+
+---
+
+## Etapa 8: ajustes depois do Y7 (2026-11-14)
+
+### Pedido (depois de jogar no Y7 com EmuELEC: controle e guitarra como no PC)
+
+- O FPS da tela parecia mudar a cada 3 a 5 s: atualizar a cada segundo, e uma
+  opção de ligar e desligar o VSync, para ver onde o aparelho engasga.
+- Saiu de uma música já carregada, foi às configurações, voltou para a
+  mesma e não houve carga: em que momento a música sai da memória? Um
+  parecer, contramedidas, um ponto explícito no código onde ela é liberada,
+  e o caso de uma música longa demais (uma de 20 minutos, ou "a 9ª sinfonia
+  inteira").
+- Pausar e despausar depressa voltava 2 s a cada vez, podendo chegar ao
+  começo da música: marcar o ponto da primeira pausa até a música passar
+  dele.
+- A velocidade da prática deixava o som grave: corrigir.
+- Amigos com guitarra: o whammy parecia sempre apertado. Uma calibração do
+  whammy nos controles.
+- Errar uma nota de uma frase de star power: o resto da frase volta às cores
+  normais.
+- Para depois (não implementar ainda): silenciar a faixa do instrumento ao
+  errar, e efeitos sonoros de erro novos.
+
+### O que foi feito
+
+**FPS e VSync** (`video.c`, `opcoes.c`, `menu.c`, `main.c`, `draw.c`):
+- o FPS da tela era calculado junto com o do log, a cada 5 s. Agora são duas
+  contas: a tela mostra o último segundo inteiro e, ao lado, o frame mais
+  lento desse segundo em ms ("58 FPS  23 ms"); o log continua a cada 5 s;
+- **VSync** nas configurações (salvo no `opcoes.cfg`, ligado por padrão): o
+  `main.c` aplica quando muda (`Video_set_vsync`, que confere com
+  `SDL_GetRenderVSync` se o driver aceitou). Se o aparelho não deixar
+  desligar, aparece um aviso.
+
+**A memória das músicas** (`carregador.c`, `main.c`):
+- o parecer: a música é decodificada e misturada inteira na memória (48 kHz,
+  estéreo, 16 bits: 11 MB por minuto, 57 MB numa de 5 minutos, 230 MB numa de
+  20). Na carga, a mistura usa o dobro (somada em 32 bits). Ela só saía da
+  memória quando outra música ia ser carregada: por isso a volta para a mesma
+  música não carregou de novo, e uma música longa ficava presa na RAM pelos
+  menus. O metrônomo (sem áudio) ocupa o mesmo tanto e ficava também. E a
+  única proteção era "se a soma passar de 1/4 da RAM, soma em 16 bits"; nada
+  olhava a memória livre de verdade. No Linux a memória pedida só é ocupada
+  quando é escrita, então uma música grande demais passaria pelo `calloc` e
+  o sistema mataria o jogo no meio da carga;
+- **o ponto explícito**: `libera_musica_fora_de_uso()` no `main.c`, com o
+  comentário "A MÚSICA SAI DA MEMÓRIA AQUI". A música (e o metrônomo) só
+  ficam na memória na preparação, na carga, na tela da prática, na partida
+  (com a pausa, o "Jogar de novo" e o "Escolher o trecho") e no teste de
+  áudio. Saindo disso, ela é liberada no mesmo frame (o som para antes), e
+  uma carga em andamento é cancelada. O log diz quantos MB saíram;
+- **antes de carregar**, a carga mede a memória livre (MemAvailable no Linux,
+  `GlobalMemoryStatusEx` no Windows), guarda uma reserva (96 MB ou 20% do
+  livre) e escolhe: soma em 32 bits, em 16 bits, ou **recusa**. Recusada, a
+  partida não começa: o jogador volta para a preparação (ou a prática) com o
+  aviso "Música longa demais para a memória livre". Num aparelho de 1 GB isso
+  passa de uma hora de música;
+- de quebra, um defeito da etapa 7: a lista de músicas nova (de uma procura
+  que terminasse) era trocada também na tela da prática, o que perdia a
+  música escolhida. Agora a troca espera, como na partida.
+
+**A pausa repetida** (`game.c`, `retoma`): a volta é sempre de 2 s antes do
+ponto da primeira pausa (`livre_ate`), que fica marcado até a música passar
+dele. Pausar e despausar no meio da volta retoma do mesmo lugar.
+
+**A prática no mesmo tom** (`audio.c`): a SDL deixava de trocar a taxa do
+stream; o próprio jogo estica a música no tempo (WSOLA). Pedaços de 32 ms
+sobrepostos pela metade, somados com janela de Hann, cada um procurado num
+raio de ±8 ms onde mais continua o anterior (correlação normalizada, em duas
+passadas, grossa e fina). O relógio segue a posição "nominal" da música
+(`pos`, agora `double`), e conta o buffer do dispositivo na taxa dele (o Y7
+toca a 44,1 kHz). Trocar a velocidade faz um seek para o ponto que está
+tocando. O aviso de "som mais grave" saiu da tela da prática.
+
+**O whammy das guitarras** (`input.c`):
+- o whammy era `|eixo| / 32767`: qualquer lado contava. Nas guitarras o eixo
+  do whammy fica parado numa ponta (-32768): lia como apertado o tempo todo;
+- agora uma guitarra (a SDL diz `SDL_JOYSTICK_TYPE_GUITAR`) lê o whammy no
+  analógico DIREITO (onde a SDL põe o whammy das guitarras, em todos os
+  drivers), de uma ponta à outra do eixo, e o eixo é lido do estado atual (o
+  primeiro evento só chega quando ele mexe);
+- nas guitarras, o star power pelo "analógico para cima" não vale (numa
+  guitarra Rock Band esse eixo é o seletor de efeitos, e uma posição dele
+  disparava o star power): nelas é o botão;
+- **Calibrar whammy**, em Controles: 2 s solto e 4 s empurrando até o fim. O
+  jogo guarda o solto e o fim do curso no perfil da conta
+  (`whammy_guitarra|solto|fundo`, ou `whammy_controle|...`), e o analógico que
+  mais andou vira o do whammy. A linha mostra "guitarra", "calibrado" ou
+  "analógico". Se o whammy não mexer, nada muda (com aviso);
+- o whammy é guardado **por tipo de controle** (`Whammy whammy[2]` no perfil):
+  o controle comum (esquerdo, por padrão; o analógico dele também faz o star
+  power para cima) e a guitarra (direito, por padrão) têm cada um o seu
+  analógico e a sua calibração (`analogico`, `analogico_guitarra`,
+  `whammy_controle`, `whammy_guitarra` no arquivo). Calibrar a guitarra não
+  mexe no controle, e trocar o analógico de um não apaga a calibração do
+  outro;
+- a guitarra é reconhecida pela SDL (`SDL_JOYSTICK_TYPE_GUITAR`, que no Linux
+  não pega as de Xbox 360), pelo nome ("guitar"), ou pelo eixo X direito
+  parado numa ponta meio segundo depois de conectar (`confere_tipo`).
+
+**As cores do star power** (`judge.c`, `chart.c`, `pista.c`): errar uma nota
+de uma frase marca o resto dela (`NOTA_SP_PERDIDA`): as notas voltam às cores
+normais, e o whammy nos sustains dela não enche mais o medidor. Recomeçar (ou
+a volta da prática) devolve as frases.
+
+**Traduções:** 15 textos novos em inglês e espanhol (198 cada). A conferência
+das chaves passou a comparar a chave inteira (a de antes deixava passar
+"guitarra" por existir "modo guitarra").
+
+**Documentação:** manuais (pausa, prática, VSync, FPS, calibração do whammy,
+memória), README, notas da release, README do PortMaster, ARQUITETURA.md e
+BUILD.md.
+
+### Testes
+
+- `test_game` (PC, ASan, arm64 no qemu, Windows no wine): todos passam,
+  com os novos: despausar repetido (volta à primeira pausa), frase de star
+  power perdida (com sustain, erro atrasado, erro no mesmo frame da nota),
+  pedido de calibrar o whammy, a opção do VSync salva e lida;
+- **o tom da prática** (programa à parte, com o `audio.c` de verdade):
+  senoides de 440 Hz e 82,4 Hz esticadas a 50% e 75% continuam em 440 e 82,4
+  Hz; o custo do WSOLA é ~3 ms de CPU por segundo de música no PC; o relógio
+  fica a 1-2 ms da música;
+- **a memória** (o carregador de verdade, fingindo a memória livre com
+  `ARKHERO_LIVRE_MB`): com folga soma em 32 bits, apertada em 16 bits, sem
+  espaço recusa;
+- **o whammy** (controles virtuais da SDL): guitarra pela SDL, pelo nome e
+  pelo eixo parado numa ponta; calibração; o whammy de cada tipo à parte;
+- builds do console (aarch64, glibc 2.34, com o backend mali) e do Windows.
+
+### Como testar
+
+- **FPS e VSync:** "Mostrar FPS" ligado; numa música difícil, desligar o
+  VSync (no R36S, no Y7 e no PC) e olhar o FPS e os ms do pior frame.
+- **Memória:** carregar uma música, sair para a lista: o log mostra
+  `[memoria] musica liberada`. Voltar para a mesma: carrega de novo.
+- **Pausa:** pausar e despausar várias vezes seguidas: a música volta 2 s
+  da primeira pausa e não mais.
+- **Prática:** 50% e 75%: o som no mesmo tom, sem eco forte; as notas no
+  tempo (o ajuste de tempo continua certo?). No R36S, o FPS na prática.
+- **Whammy:** numa guitarra, sem calibrar: o whammy solto não deve encher o
+  star power. Depois, Controles > Calibrar whammy.
+- **Star power:** errar uma nota no meio de uma frase ciano: o resto fica com
+  as cores normais.
+
+### Pendências
+
+- ~~Silenciar a faixa do instrumento ao errar e os efeitos sonoros de erro
+  novos~~: feitos na etapa 8b.
+- Para músicas maiores que a memória livre, o caminho seria tocar
+  decodificando aos poucos (streaming), em vez de recusar; fica registrado,
+  porque custa CPU durante a partida num console.
+
+## Etapa 8b: silenciar o instrumento e o som de erro (2026-11-15)
+
+### Pedido (antes de testar a 8)
+
+- Fazer agora o que tinha ficado para depois: silenciar o instrumento de
+  quem erra e um barulho de erro de guitarra.
+- Os sons: quatro WAVs com a guitarra desafinando, do Freesound, de eliw777,
+  licença Atribuição 4.0 (pacote "Weird guitar string one-shots"):
+  - `weird_guitar_13`: erros de quem tenta tocar uma música muito rápida,
+    frenética ("Devil Went Down to Georgia", "Through the Fire and Flames");
+  - `weird_guitar_9`: erros rápidos, não tão frenéticos;
+  - `weird_guitar_10`: erro curto e rápido;
+  - `weird_guitar_11`: erro médio e rápido.
+- Tocar enquanto o jogador estiver errando, em loop, até ele voltar a
+  acertar; então tirar o barulho. O 9, o 10 e o 11 se revezam nas músicas
+  em geral; o 13 nas músicas ou trechos com muitas notas.
+
+### O que foi feito
+
+**Os sons** (`assets/sounds/`): os quatro WAVs, sem alteração, com
+`CREDITOS.txt` (autor, link de cada som, a licença CC BY 4.0, em inglês e
+português). Os pacotes levam a pasta, e o `licencas.sh` copia os créditos
+para `licenses/LICENSE.sounds.txt`. README, manual, notas da release e
+README do PortMaster dão o crédito.
+
+**O áudio passou a ser puxado** (`audio.c`): antes, o `main.c` empurrava
+~200 ms de som adiantados a cada frame; silenciar a guitarra ou começar o
+barulho só seria ouvido 200 ms depois. Agora a SDL chama um callback (`gera`)
+quando o dispositivo precisa de som, e ele monta o que falta na hora (a fila
+fica perto de zero). Isso pede cuidado com threads: tudo o que o `main.c`
+muda no áudio trava o stream antes.
+
+**Silenciar ao errar** (opção nova, ligada por padrão):
+- na carga, a faixa do instrumento de cada jogador fica à parte (`guitar`
+  para a guitarra e o co-op, `bass` ou, sem ela, `rhythm` para o baixo,
+  `rhythm` para a rítmica, `keys` para o teclado). O carregador agora tem
+  várias saídas: a 0 é a soma do resto, as outras são as faixas separadas,
+  todas do mesmo tamanho;
+- na partida, um erro silencia a faixa (em 10 ms, sem clique), e a próxima
+  nota certa a traz de volta. Dois jogadores no mesmo instrumento dividem a
+  faixa: ela só some quando os dois estão errando;
+- a música carregada serve enquanto as faixas separadas forem as mesmas; no
+  começo de cada partida o jogo refaz quem silencia qual faixa (dois
+  jogadores que trocaram guitarra e baixo entre si);
+- cada faixa separada ocupa a memória da música inteira. Se com elas a
+  música não couber, o jogo carrega de novo tudo misturado e avisa "Pouca
+  memória: o instrumento não vai silenciar";
+- música de um áudio só (só `song`, ou um MP3 inteiro): toca normal.
+
+**O som de erro** (a opção "Som de erro", que já existia com um "engasgo"
+gerado por código, e continua desligada por padrão):
+- enquanto o jogador está errando, uma voz à parte toca os sons em loop, um
+  depois do outro (9, 10, 11, 9...), por cima da música, com 5 ms de subida e
+  40 ms de descida. O revezamento continua de um erro para o outro (o
+  primeiro erro toca o 9, o seguinte o 10...);
+- ela para na próxima nota certa, ou 1,5 s depois do último erro (quem para
+  de tocar não fica com o barulho para sempre; a faixa continua muda até o
+  acerto);
+- com 8 ou mais notas por segundo em volta do ponto da música (contadas
+  num intervalo de 2 s), toca o 13, o frenético; ele só volta ao normal
+  abaixo de 7 (perto de 8, a contagem oscila uma nota a cada nota que entra
+  ou sai da janela, e sem essa folga o som trocaria duas vezes por nota). A
+  troca vale na hora: o som de agora sai em 40 ms e entra o outro;
+- no baixo, os sons saem mais graves (0,75), no teclado mais agudos (1,15);
+- os WAVs não começam nem acabam no zero: cada som entra e sai em 3 ms nas
+  pontas, para a emenda não estalar;
+- quem perdeu o controle no multijogador (a música segue para os outros) não
+  prende o barulho; a faixa dele fica muda;
+- se os WAVs faltarem, volta o "engasgo" gerado por código.
+
+**Traduções:** "Silenciar ao errar" e o aviso de pouca memória, em inglês e
+espanhol (200 textos cada).
+
+### Testes
+
+- `test_game` (PC e ASan): todos passam, com os novos: o instrumento mudo
+  do erro ao acerto, a opção desligada, a pausa e a volta, o toque sem nota,
+  o som parando 1,5 s depois do último erro, o trecho frenético, o controle
+  que cai, e o frenético sem oscilar (10/s -> 7,8/s -> 4/s troca uma vez só;
+  7,8/s o tempo todo, no máximo uma; 7,3/s, nunca);
+- **a mistura** (programa à parte com o `audio.c`): a faixa silenciada cai de
+  0,30 para 0,000 sem estalo, a 100% e a 50%; os sons de erro se revezam; o
+  tom do baixo (700 -> 525 Hz); trocar de lista vale em menos de 60 ms; o tom
+  novo não muda o som que está tocando; o revezamento segue de um erro para o
+  outro; a lista que volta no meio da saída não recomeça o som; as emendas
+  de sons que não começam no zero não passam de 450 (sem as bordas de 3 ms,
+  ~23000: um estalo);
+- **de ponta a ponta** (o jogo decidindo frame a frame, com os WAVs de
+  verdade): a 7,8 notas/s, tudo errado, 2 trocas de lista na música inteira
+  (antes da folga eram 62 em 4 s); a 7,3 e a 4/s, o 9, o 10 e o 11 se
+  revezam;
+- **o relógio no modelo de callback** (driver dummy): a 50%, 0,996 s de
+  música em 2 s; o mudo vale; a fila fica em zero (antes, ~200 ms);
+- **a carga separada** (o carregador de verdade): a saída 0 com song+drums e
+  a 1 com a guitarra (mais curta, completada com silêncio), nos três
+  caminhos de memória; uma música de verdade (Cliffs of Dover, 4,3 min) com
+  guitarra e baixo à parte: 140 MB;
+- **o `main.c` por dentro** (o `main.c` incluído num programa de teste, com
+  as músicas de verdade): guitarra e baixo separados; os dois jogadores
+  trocando de instrumento; com pouca memória (`ARKHERO_LIVRE_MB=170`), a
+  carga de novo sem separar, com o aviso, e um jogador a menos tenta separar
+  de novo; o baixo numa música do GH3 usa a `rhythm.mp3`;
+- o jogo rodando sem tela (`offscreen`), normal e com ASan: os quatro WAVs
+  abrem (`[audio] sons de erro: ...`);
+- as telas (Configurações com "Silenciar ao errar", e o aviso de pouca
+  memória em português e espanhol) cabem em 640x480;
+- três rodadas de revisão por agentes, cada achado conferido por outro
+  agente. Corrigidos: a música liberada pela procura de músicas sem parar o
+  som (a thread do áudio poderia ler memória liberada); o `Audio_play`
+  soltando a trava antes de posicionar; a troca para o frenético esperando o
+  som acabar (até 3 s); o ganho que não zerava; o tom mudando no meio de um
+  som; quem perdeu o controle prendendo o barulho; o frenético oscilando
+  perto de 8 notas/s; a lista que volta recomeçando o som; o "não coube"
+  valendo para sempre naquela música.
+- builds do console (aarch64, glibc 2.34, com o backend mali) e do Windows,
+  sem nenhum aviso; `test_game` passando também no arm64 (no container do
+  console) e no Windows (wine); pacotes novos em `dist/` (`arkhero.zip` e
+  `ArkHero-0.1.0-windows-x86_64.zip`, 5,4 MB cada) com `assets/sounds/` e
+  `licenses/LICENSE.sounds.txt`, sem nenhuma música.
+
+### Como testar
+
+- Ligar **"Som de erro"** em Configurações (ele vem desligado; o "Silenciar
+  ao errar" vem ligado).
+- Numa música com `guitar.ogg`/`.opus` separada (a maioria das do Clone
+  Hero): errar algumas notas. A guitarra some e o barulho entra; acertar a
+  próxima: os dois voltam ao normal.
+- Num trecho rápido (um solo): o barulho é o frenético.
+- No baixo, numa música do Guitar Hero 3 (que tem `rhythm.mp3` e não
+  `bass`): a `rhythm` é que silencia.
+- Na prática a 50%: o silêncio e o barulho continuam funcionando (o barulho
+  não estica).
+- No R36S: o log da carga diz quantas faixas foram separadas e quantos MB;
+  o resumo da partida (`[partida] ...`) diz quantas vezes o som de erro tocou.
+
+### Pendências
+
+- Nada disso foi ouvido ainda, nem no PC: os testes são de programa.
+- Escolhas para o João confirmar ao ouvir:
+  - o barulho para 1,5 s depois do último erro, mesmo sem acerto (a faixa
+    continua muda até o acerto);
+  - no multijogador há uma voz de erro só: se um jogador acerta e o outro
+    continua errando, o barulho troca para o som de quem ainda erra (e o
+    tom é o do primeiro jogador que está errando);
+  - na prática a 50%, "muitas notas" é contado na música (um solo rápido
+    continua com o 13), e o barulho não fica lento;
+  - o volume do barulho é 0,7 do da música; o limiar do frenético, 8 notas
+    por segundo.
+- Se a memória não der para a música com as faixas separadas, ela é
+  carregada inteira misturada (sem silenciar); separar só uma das faixas
+  (quando há dois jogadores) ficou para depois.
+
+---
+
 ## Próximos passos (análise de 2026-10-28)
 
 ### A guitarra (modo guitarra), para testar no PC
@@ -1531,9 +1957,9 @@ O que falta, em ordem:
   pede um leitor de JPEG); prévia da música na lista.
 
 **Para a partida:**
-- estrelas por música; barra de rock (hoje não dá para perder); silenciar a
-  guitarra quando erra (o som de erro foi feito na etapa 5); ~~modo treino
-  por seção~~ (etapa 7).
+- estrelas por música; barra de rock (hoje não dá para perder);
+  ~~silenciar a guitarra quando erra~~ (etapa 8b); ~~modo treino por seção~~
+  (etapa 7).
 
 **Distribuição:**
 - testar em outro firmware (ROCKNIX, EmuELEC, ArkOS clássico: ver a análise

@@ -21,7 +21,7 @@ rm -rf "$DIST/windows" "$DIST/$ZIP"
 mkdir -p "$PASTA/assets" "$PASTA/songs"
 
 cp "$SRC/arkhero.exe" "$SRC/SDL3.dll" "$PASTA/"
-cp -rL "$ROOT/assets/fonts" "$ROOT/assets/images" "$ROOT/assets/lang" "$PASTA/assets/"
+cp -rL "$ROOT/assets/fonts" "$ROOT/assets/images" "$ROOT/assets/lang" "$ROOT/assets/sounds" "$PASTA/assets/"
 cp "$ROOT/packaging/PUT_YOUR_SONGS_HERE.txt" "$PASTA/songs/"
 cp "$ROOT/packaging/windows/README.txt" "$PASTA/"
 "$ROOT/tools/licencas.sh" "$PASTA/licenses"

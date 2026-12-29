@@ -1,0 +1,35 @@
+Ark Hero - sound effects / efeitos sonoros
+
+The miss sounds are from the pack "Weird guitar string one-shots" by eliw777,
+on Freesound (https://freesound.org/people/eliw777/packs/24606/). They are
+used unaltered (the game only converts them to its own format when loading,
+and plays them lower for the bass). They are not under the GPL like the
+game's code: they keep their own license.
+
+weird_guitar_9.wav   by eliw777 -- https://freesound.org/s/433767/ -- License: Attribution 4.0
+weird_guitar_10.wav  by eliw777 -- https://freesound.org/s/433756/ -- License: Attribution 4.0
+weird_guitar_11.wav  by eliw777 -- https://freesound.org/s/433755/ -- License: Attribution 4.0
+weird_guitar_13.wav  by eliw777 -- https://freesound.org/s/433761/ -- License: Attribution 4.0
+
+Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+You may share and adapt them, for any purpose, as long as you credit the
+author, link to the license and say if you made changes.
+
+---
+
+Os sons de erro são do pacote "Weird guitar string one-shots", de eliw777,
+no Freesound (https://freesound.org/people/eliw777/packs/24606/). Eles são
+usados sem alteração (o jogo só converte para o formato dele ao carregar, e
+toca mais grave para o baixo). Não estão sob a GPL como o código do jogo:
+seguem a licença deles.
+
+weird_guitar_9.wav   de eliw777 -- https://freesound.org/s/433767/ -- Licença: Atribuição 4.0
+weird_guitar_10.wav  de eliw777 -- https://freesound.org/s/433756/ -- Licença: Atribuição 4.0
+weird_guitar_11.wav  de eliw777 -- https://freesound.org/s/433755/ -- Licença: Atribuição 4.0
+weird_guitar_13.wav  de eliw777 -- https://freesound.org/s/433761/ -- Licença: Atribuição 4.0
+
+Atribuição 4.0 Internacional (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/deed.pt-br
+Dá para compartilhar e adaptar, para qualquer fim, desde que o autor seja
+creditado, com o link da licença e a indicação de qualquer mudança.

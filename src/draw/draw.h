@@ -34,7 +34,8 @@ typedef struct {
 /* O que aparece na tela mas não é estado do jogo: vem da plataforma.
  * O main.c preenche a cada frame (o draw não conhece o input nem o video). */
 typedef struct {
-    float       fps;
+    float       fps;                    /* do último segundo */
+    int         pior_ms;                /* o frame mais lento do último segundo */
     int         capturando;             /* ação esperando botão novo, ou -1 */
     int         captura_jogador;        /* de quem é o botão novo */
     double      captura_resta;          /* segundos */
@@ -45,6 +46,11 @@ typedef struct {
     const char *entra_pad[GAME_MAX_JOGADORES];  /* o Confirmar do controle de cada um (tela de preparação) */
     const char *ultimo;                 /* último botão apertado (diagnóstico) */
     const char *analogico;              /* analógico do whammy: "Esquerdo" / "Direito" */
+    const char *whammy;                 /* como o whammy é lido: "calibrado" / "guitarra" / "analógico" */
+    int         calibrando;             /* calibração do whammy: CALIBRA_* (0 = nenhuma) */
+    int         calibra_jogador;
+    double      calibra_resta;          /* segundos da etapa */
+    float       calibra_valor;          /* quanto o whammy anda agora (0..1) */
     const char *frontais;               /* estilo dos botões frontais: "Auto (Nintendo)"... */
     HudAudio    audio;
     bool        procurando;             /* varredura das pastas de música em andamento */

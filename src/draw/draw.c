@@ -5,6 +5,14 @@
 #define LARG 640.0f
 #define ALT  480.0f
 
+/* o FPS no canto de cima ("59 FPS  123 ms", com folga): o que divide a linha
+   de cima com ele (o título da música, a linha da prática) não passa daqui */
+#define FPS_RESERVA 184.0f
+static float topo_livre(const Game *g)
+{
+    return g->opcoes.mostrar_fps ? LARG - FPS_RESERVA : LARG;
+}
+
 static const char *const ARQUIVO_IMAGEM[IMAGEM_N] = {
     [IMAGEM_INICIO] = "vaporwave_guitar1.png",
     [IMAGEM_JOGO]   = "vaporwave_guitar2.png",
@@ -333,7 +341,6 @@ static void tela_pratica(SDL_Renderer *ren, const Game *g)
                  T(Instrumento_nome(g->jog[k].instrumento)), T(Dificuldade_nome(g->jog[k].dificuldade)));
     texto_corta(cabe, sizeof(cabe), s, LARG - 32, 1);
     texto_centro(ren, LARG / 2, 372, 1, COR_TEXTO_FRACO, cabe);
-    texto_centro(ren, LARG / 2, 396, 1, COR_TEXTO_FRACO, T("a velocidade menor deixa o som mais grave"));
 }
 
 /* carregando: o título e a barra de progresso da decodificação */
@@ -656,6 +663,8 @@ static void menu_controles(SDL_Renderer *ren, const Game *g, const Hud *h, const
             pad = T(h->analogico);   /* whammy (para os lados) e star power (para cima) */
         } else if (item->id == ID_FRONTAIS) {
             pad = h->frontais;       /* Xbox: a SDL nomeia pela posição; Nintendo: pela letra */
+        } else if (item->id == ID_CALIBRAR) {
+            pad = T(h->whammy);      /* como o whammy é lido agora */
         } else if (item->id == ID_JOGADOR) {
             Menu_valor(g, item->id, valor, sizeof(valor));
             pad = valor;
@@ -757,6 +766,40 @@ static void painel_audio(SDL_Renderer *ren, const HudAudio *a)
 /* ---------------------------------------------------------------------------
  * Sobreposições
  * ------------------------------------------------------------------------- */
+
+/* Calibração do whammy: o que fazer, o tempo da etapa e o whammy andando. */
+static void calibracao(SDL_Renderer *ren, const Hud *h)
+{
+    escurece(ren, 0.6f);
+    const SDL_FRect p = { 40, 150, LARG - 80, 180 };
+    ret_arredondado(ren, p, 14, (SDL_Color){ 25, 12, 45, 245 });
+    contorno_arredondado(ren, p, 14, COR_CIANO);
+
+    char s[96], c[96];
+    SDL_snprintf(s, sizeof(s), T("Jogador %d: calibrando o whammy"), h->calibra_jogador + 1);
+    texto_corta(c, sizeof(c), s, p.w - 24, 1);
+    texto_centro(ren, LARG / 2, p.y + 16, 1, COR_TEXTO, c);
+
+    const bool solto = h->calibrando == 1;   /* CALIBRA_SOLTO */
+    const char *passo = solto ? T("Solte o whammy") : T("Empurre até o fim");
+    const float e = texto_largura(passo, 2) <= p.w - 24 ? 2 : 1;   /* uma tradução comprida cai para o tamanho menor */
+    texto_corta(c, sizeof(c), passo, p.w - 24, e);
+    texto_centro(ren, LARG / 2, p.y + (e == 2 ? 42 : 50), e, COR_ACENTO, c);
+    texto_corta(c, sizeof(c), solto ? T("não mexa nele por um instante") : T("todo o curso do whammy, e solte"), p.w - 24, 1);
+    texto_centro(ren, LARG / 2, p.y + 92, 1, COR_TEXTO_FRACO, c);
+
+    /* o whammy agora (no segundo passo, a barra deve encher) */
+    const SDL_FRect curso = { p.x + 30, p.y + 118, p.w - 60, 12 };
+    ret_arredondado(ren, curso, 6, (SDL_Color){ 60, 40, 80, 255 });
+    ret_arredondado(ren, (SDL_FRect){ curso.x, curso.y, curso.w * h->calibra_valor, curso.h }, 6, COR_ACENTO);
+
+    /* o tempo da etapa */
+    const float frac = (float)(h->calibra_resta / (solto ? 2.0 : 4.0));
+    const SDL_FRect fundo_barra = { p.x + 30, p.y + 150, p.w - 60, 8 };
+    ret_arredondado(ren, fundo_barra, 4, (SDL_Color){ 60, 40, 80, 255 });
+    ret_arredondado(ren, (SDL_FRect){ fundo_barra.x, fundo_barra.y, fundo_barra.w * (frac > 1 ? 1 : frac), fundo_barra.h },
+                    4, COR_CIANO);
+}
 
 static void captura(SDL_Renderer *ren, const Hud *h)
 {
@@ -935,7 +978,7 @@ static void hud_um(SDL_Renderer *ren, const Game *g, const Jogador *j)
     else
         SDL_snprintf(s, sizeof(s), "%s (%s %s)", titulo, T(Instrumento_nome(j->instrumento)),
                      T(Dificuldade_nome(j->dificuldade)));
-    texto_corta(c, sizeof(c), s, LARG - 110, 1);
+    texto_corta(c, sizeof(c), s, (g->opcoes.mostrar_fps ? topo_livre(g) : LARG - 100) - 10, 1);
     texto_sombra(ren, 10, 6, 1, COR_TEXTO, c);
     hora(s, sizeof(s), g->t);
     const char *nome = Game_player_name(g, (int)(j - g->jog));
@@ -1023,6 +1066,9 @@ static void linha_pratica(SDL_Renderer *ren, const Game *g, const Jogador *um)
     if (um) {
         texto_corta(c, sizeof(c), s, LARG - 20, 1);
         texto_sombra(ren, 10, 42, 1, COR_CIANO, c);
+    } else if (g->opcoes.mostrar_fps) {   /* na linha de cima, à esquerda do FPS */
+        texto_corta(c, sizeof(c), s, topo_livre(g) - 20, 1);
+        texto(ren, 10, 4, 1, COR_CIANO, c);
     } else {
         texto_corta(c, sizeof(c), s, LARG - 20, 1);
         texto_centro(ren, LARG / 2, 4, 1, COR_CIANO, c);
@@ -1158,8 +1204,8 @@ static void resultado(SDL_Renderer *ren, const Game *g)
 static void fps(SDL_Renderer *ren, const Game *g, const Hud *h)
 {
     if (!g->opcoes.mostrar_fps) return;
-    char s[24];
-    SDL_snprintf(s, sizeof(s), "%.0f FPS", h->fps);
+    char s[32];   /* e o frame mais lento do último segundo: um engasgo aparece aqui */
+    SDL_snprintf(s, sizeof(s), "%.0f FPS  %d ms", h->fps, h->pior_ms);
     texto(ren, LARG - texto_largura(s, 1) - 6, 4, 1, (SDL_Color){ 255, 230, 80, 255 }, s);
 }
 
@@ -1202,5 +1248,6 @@ void Draw_frame(const Draw *d, SDL_Renderer *ren, const Game *g, const Hud *h)
     rodape(ren, g, h);
     aviso(ren, g);
     if (h->capturando >= 0) captura(ren, h);
+    if (h->calibrando)      calibracao(ren, h);
     fps(ren, g, h);
 }

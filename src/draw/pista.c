@@ -215,6 +215,12 @@ static bool fantasma(const Game *g, const Nota *n)
     return n->estado == NOTA_ACERTADA && g->t < g->livre_ate && n->t > g->t - 0.05;
 }
 
+/* nota de star power que ainda vale: um erro na frase devolve as cores normais */
+static bool estrela(const Nota *n)
+{
+    return (n->flags & NOTA_STAR) && !(n->flags & NOTA_SP_PERDIDA);
+}
+
 static void caudas(SDL_Renderer *ren, const Pista *p, const Game *g, const Jogador *j, int ultima)
 {
     for (int i = j->primeira_visivel; i <= ultima; i++) {
@@ -227,7 +233,7 @@ static void caudas(SDL_Renderer *ren, const Pista *p, const Game *g, const Jogad
         for (int f = 0; f < ACAO_N_TRASTES; f++) {
             if (aberta ? f != 2 : !(n->mascara & (1u << f))) continue;
             const float u = u_da_faixa(g, f);
-            const SDL_Color c = (n->flags & NOTA_STAR) ? COR_CIANO : (aberta ? COR_ABERTA : COR_TRASTE[f]);
+            const SDL_Color c = estrela(n) ? COR_CIANO : (aberta ? COR_ABERTA : COR_TRASTE[f]);
 
             if (n->estado == NOTA_PENDENTE) {
                 cauda(ren, p, g, j, u, n->t, fim, cor_alfa(c, 0.75f), false);
@@ -309,13 +315,13 @@ static void notas(SDL_Renderer *ren, const Pista *p, const Game *g, const Jogado
         const float alfa    = sombra ? FANTASMA : 1.0f;
         if (n->flags & NOTA_ABERTA) {
             nota_aberta(ren, p, z, perdida ? cor_alfa(COR_APAGADA, 0.7f) : cor_alfa(COR_ABERTA, alfa),
-                        !perdida && !sombra && (n->flags & NOTA_STAR));
+                        !perdida && !sombra && estrela(n));
             continue;
         }
         for (int f = 0; f < ACAO_N_TRASTES; f++) {
             if (!(n->mascara & (1u << f))) continue;
             nota(ren, p, u_da_faixa(g, f), z, perdida ? cor_alfa(COR_APAGADA, 0.7f) : cor_alfa(COR_TRASTE[f], alfa),
-                 !perdida && !sombra && (n->flags & NOTA_STAR),
+                 !perdida && !sombra && estrela(n),
                  !(n->flags & (NOTA_HOPO | NOTA_TAP)));   /* palhetada? */
         }
     }

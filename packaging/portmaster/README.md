@@ -6,9 +6,9 @@ It plays the songs made by the Clone Hero community. No songs are included: copy
 
 Up to 4 players: the built-in controls, USB controllers, USB guitars and the keyboard, each with its own mapping (Settings > Controls). Each player picks controller mode (press the frets on time) or guitar mode (hold the frets and strum). Menus in English, Portuguese and Spanish.
 
-Practice mode loops a section of the song (the chart's sections, or one marked on the fly from the pause menu) at 50 to 100% speed. When you resume from pause, the song rewinds 2 seconds with a countdown. The full manual is in the repository: `docs/MANUAL.en.md`.
+Practice mode loops a section of the song (the chart's sections, or one marked on the fly from the pause menu) at 50 to 100% speed, at the same pitch. USB guitars work out of the box; if the whammy reads wrong, use Settings > Controls > Calibrate whammy. When you resume from pause, the song rewinds 2 seconds with a countdown. The full manual is in the repository: `docs/MANUAL.en.md`.
 
-Ark Hero is free software under the GPL-3.0. Thanks to the Clone Hero community for the chart format and the songs; to the authors of SDL, libogg, libvorbis, opus, opusfile, dr_mp3 and stb_truetype; to artdzyk for the Terminal 16 Unicode font; and to Denis Feofilaktov and Xie lipton (Unsplash) and ANTONI SHKRABA production (Pexels) for the background photos.
+Ark Hero is free software under the GPL-3.0. Thanks to the Clone Hero community for the chart format and the songs; to the authors of SDL, libogg, libvorbis, opus, opusfile, dr_mp3 and stb_truetype; to artdzyk for the Terminal 16 Unicode font; and to Denis Feofilaktov and Xie lipton (Unsplash) and ANTONI SHKRABA production (Pexels) for the background photos; and to eliw777 (Freesound, CC BY 4.0) for the miss sounds.
 
 ## Controls
 

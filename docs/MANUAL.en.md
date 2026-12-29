@@ -38,6 +38,12 @@ Each song is a folder with:
 - the audio: `song`, `guitar`, `bass`, `rhythm`, `keys`, `vocals`, `drums`...
   as `.opus`, `.ogg`, `.mp3` or `.wav`. Separate tracks are mixed together.
 
+With "Mute on miss" on, the track of each player's instrument is kept apart
+(`guitar` for guitar and co-op, `bass` for bass, or `rhythm` when there is no
+`bass`, as in Guitar Hero era songs; `rhythm` for rhythm guitar, `keys` for
+keys). A song that is a single audio file (only `song`, or one whole MP3) has
+no way to mute the instrument: it plays as usual.
+
 Where to put them:
 
 - on the handheld: `ports/arkhero/songs/`;
@@ -95,9 +101,10 @@ The rest works the same in both modes:
 - **Streak and multiplier:** every 10 hits in a row raise the multiplier, up
   to 4x.
 - **Star power:** notes with a cyan ring make up phrases. A whole phrase hit
-  fills 25% of the meter, and whammy on those sustains fills more. With the
-  meter at 50% or more, press the star power button: the multiplier doubles
-  while the meter drains (16 s when full).
+  fills 25% of the meter, and whammy on those sustains fills more. Missing a
+  note of the phrase loses the phrase: its remaining notes go back to their
+  normal colors. With the meter at 50% or more, press the star power button:
+  the multiplier doubles while the meter drains (16 s when full).
 - **Overstrum penalty:** pressing (or strumming) with no note breaks the
   streak. It can be turned off.
 
@@ -114,6 +121,10 @@ you paused:
 - pressing with no note isn't penalized;
 - the sustain you were holding and your star power stay as they were.
 
+The point where you paused stays marked until the song gets past it: pausing
+again during that rewind resumes from the same place (2 seconds before where
+you first paused), instead of going back 2 more seconds on every pause.
+
 If someone's controller disconnects mid-song, the others keep playing and the
 dropped player's notes just go by. If nobody is left, the game pauses.
 
@@ -128,8 +139,8 @@ To drill a hard section, looped and slower, without high scores.
      "Solo"...), the same ones as in Clone Hero. If the chart has none, the
      game makes one every 8 measures ("Measure 1", "Measure 9"...). Below, the
      section's time and number of notes;
-   - **Song speed:** from 50% to 100%, in steps of 5. A slower speed also
-     lowers the pitch, like a slowed-down tape;
+   - **Song speed:** from 50% to 100%, in steps of 5. The song gets slower at
+     the same pitch (the game "stretches" the sound without lowering it);
    - **Start practice.** The audio loads while you choose.
 3. **The section** starts 2 seconds before A, with a countdown. When it
    reaches B, it goes back to A by itself. At the top you see the speed, the
@@ -157,9 +168,11 @@ To go back to normal play, use **Play** in the main menu.
 | Show hit timing | "Perfect / Good / Miss" and the timing error in ms, on the highway |
 | Audio offset | makes up for sound or screen lag, -300 to +300 ms. Use the suggestion on the results screen |
 | Lefty mode | reverses the lane order |
-| Show FPS | frames per second, in the corner |
+| Show FPS | frames per second, in the corner, and the slowest frame of the last second (in ms): a stutter shows up there |
+| VSync | wait for the screen on every frame (on, the normal setting). Off, the game draws as fast as it can: the FPS shows how much the device can take and where it stutters |
 | Volume | 0 to 100% |
-| Miss sound | the instrument "chokes" when you miss |
+| Miss sound | when you miss, an out-of-tune guitar plays on a loop until you hit again (or until 1.5 s after the last miss). In parts with lots of notes (8 or more per second) the sound is more frantic. On bass it plays lower, on keys higher |
+| Mute on miss | on (the default), your instrument drops out of the song when you miss and comes back on the next note you hit. Only works on songs with the instrument's track apart (see [Songs](#songs)). With two players on the same instrument, the track only drops out while both are missing |
 | Language | English, Portuguese or Spanish. The first time, the system's |
 | Audio test | plays the first song in the list and shows the audio clocks |
 
@@ -175,6 +188,23 @@ face button style (automatic, Xbox or Nintendo), and restore the defaults.
 
 - **USB guitars** are recognized as guitars. Map the frets once and they are
   saved with your account.
+- **Calibrate whammy** (in Controls): the game asks you to let go of the
+  whammy for 2 seconds, then push it all the way for 4. It saves the resting
+  value and the end of the travel, and finds out by itself which stick is the
+  whammy. Use it if the whammy looks always pressed, or too weak. The line
+  shows how it's read: "guitar" (the guitar default: resting at one end of the
+  axis), "calibrated" or "analog" (a regular controller: either side counts).
+  The account keeps the whammy of each kind of controller apart: the regular
+  controller and the guitar each have their own stick and calibration, and
+  changing one doesn't touch the other. Switching the whammy stick undoes the
+  calibration of that kind.
+- **How the game knows it's a guitar:** from what SDL reports, from the
+  controller's name ("Guitar"), or from the whammy resting at one end of the
+  axis right after it connects (the case of Xbox 360 guitars through the
+  wireless receiver, on Linux). The log says when it decided it's a guitar.
+- **Star power on guitars:** with the button (Select/Back, or whatever you
+  map). "A push up on the stick" doesn't count on them: on a Rock Band guitar
+  that axis is the effects switch.
 - **Keyboard:** can be split between players. Each one picks keys that don't
   repeat; the card warns about missing or repeated keys.
 - **Select + Start** quits the game on the handheld.
@@ -220,5 +250,17 @@ In the data folder:
 - **A controller doesn't respond:** remap it in Controls. Wireless controllers
   that share a single USB receiver can still get mixed up; one per receiver
   works better.
+- **"Song too long for the free memory":** a mixed song takes about 11 MB
+  per minute, and the game only loads it if it fits in the device's free
+  memory, with room to spare. On a 1 GB device that's over an hour of music;
+  the message only shows up for huge songs, or with something else heavy
+  running. A song only stays in memory while you're on it: going back to the
+  list (or to any menu) frees it, and picking the same one again loads it
+  again.
+  With "Mute on miss", each separate track takes as much as the whole song.
+  If it doesn't fit that way, the game shows "Low memory: the instrument
+  won't be muted" and loads the whole song mixed together.
+- **The game stutters somewhere:** turn on "Show FPS" and turn VSync off to see
+  the FPS and the slowest frame of each second.
 - **Something went wrong:** `log.txt` records what the game found, what it
   loaded and a summary of each game. Send it along when you report a problem.

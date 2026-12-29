@@ -24,6 +24,14 @@
 
 typedef enum { SOM_NADA, SOM_PARTIDA, SOM_TESTE } OQueToca;
 
+/* as faixas que vão à parte numa carga (separacao_para) */
+typedef struct {
+    int      n_saidas;                              /* 1 (só a música) + as separadas */
+    int      arquivo[AUDIO_MAX_FAIXAS];             /* o arquivo (índice em Musica.faixas) de cada separada */
+    int      faixa_do_jogador[GAME_MAX_JOGADORES];  /* a faixa separada de cada jogador (-1 = nenhuma) */
+    unsigned assinatura;                            /* um bit por arquivo separado: duas cargas iguais têm a mesma */
+} Separacao;
+
 /* os botões do input vão direto para o game: os dois contam os mesmos jogadores */
 SDL_COMPILE_TIME_ASSERT(jogadores, INPUT_MAX_JOGADORES == GAME_MAX_JOGADORES);
 
@@ -65,11 +73,22 @@ typedef struct {
     OQueToca   tocando;
     int        partida_tocando;   /* g->partida que está tocando (para saber quando recomeçar) */
     int        salto_feito;       /* o último g->salto que o áudio já acompanhou */
+
+    int        vsync_pedido;      /* a opção de vsync já aplicada no renderer (-1 = nenhuma ainda) */
     Pcm        cliques;           /* metrônomo, para a demonstração (ou se o áudio falhar) */
-    Pcm        som_erro[INSTR_N]; /* o "engasgo" de cada instrumento */
+    Pcm        som_erro[INSTR_N]; /* o "engasgo" gerado por código: a reserva, se os arquivos de som faltarem */
+    Pcm        erro_wav[4];       /* os sons de erro (assets/sounds): 9, 10 e 11 se revezam; 13, o frenético */
+    int        n_erro_wav;        /* quantos abriram */
+    int        erro_modo;         /* o som de erro pedido ao áudio agora (ERRO_SOM_*) */
+    Instrumento erro_instr;
     Carregador carga;             /* decodifica uma música numa thread */
     int        carga_indice;      /* qual música está sendo decodificada */
-    Pcm        pcm;               /* a última música decodificada */
+    Separacao  carga_sep;         /* ...e com quais faixas à parte */
+    int        sep_nao_coube;     /* a música que, com as faixas à parte, não coube na memória (-1 = nenhuma)... */
+    int        sep_nao_coube_saidas;   /* ...com quantas saídas (com menos, pode caber: tenta) */
+    Pcm        pcm;               /* a última música decodificada (sem as faixas separadas) */
+    Pcm        faixas[AUDIO_MAX_FAIXAS];   /* as faixas separadas dela */
+    Separacao  sep;               /* quais são, e de qual jogador é cada uma */
     int        pcm_indice;        /* qual é (-1 = nenhuma) */
 
     char       pasta_idiomas[512];   /* assets/lang/, ao lado do executável */
@@ -80,6 +99,9 @@ typedef struct {
     Uint64 ultimo_ns;
     bool   sair;
 } App;
+
+static void libera_faixas(App *app);
+static void para_som(App *app);
 
 /* ---------------------------------------------------------------------------
  * Opções e recordes: arquivos de texto no PrefPath. O game converte as
@@ -338,8 +360,10 @@ static void aplica_varredura(App *app)
 {
     Game *g = &app->game;
     if (Varredura_state(&app->varredura) != VARRE_PRONTO) return;
-    if (g->tela == TELA_PREPARAR || g->tela == TELA_CARREGANDO || g->tela == TELA_JOGO) return;
-    if (Carregador_state(&app->carga) == CARGA_ANDANDO) return;
+    if (g->tela == TELA_PREPARAR || g->tela == TELA_CARREGANDO || g->tela == TELA_PRATICA || g->tela == TELA_JOGO) return;
+    /* nem com uma carga andando ou pronta para recolher: o índice dela mudaria */
+    const EstadoCarga carga = Carregador_state(&app->carga);
+    if (carga == CARGA_ANDANDO || carga == CARGA_PRONTO) return;
 
     const Varredura *v = &app->varredura;
     const int pastas = v->pastas, sem_audio = v->sem_audio;
@@ -380,7 +404,13 @@ static void aplica_varredura(App *app)
     app->musicas    = ordenada;
     app->n_musicas  = n;
     app->pcm_indice = pcm_pasta[0] ? acha_pasta(ordenada, n, pcm_pasta) : -1;
-    if (app->pcm_indice < 0) Pcm_free(&app->pcm);
+    app->sep_nao_coube = -1;   /* os índices mudaram */
+    if (app->pcm_indice < 0) {   /* a pasta dela sumiu (o teste de áudio pode estar tocando) */
+        if (app->tocando != SOM_NADA) para_som(app);   /* a thread do áudio não pode ler o que vai ser liberado */
+        Pcm_free(&app->pcm);
+        libera_faixas(app);
+        app->info_carga[0] = '\0';
+    }
 
     Game_clear_songs(g);
     for (int i = 0; i < n; i++) {
@@ -434,26 +464,103 @@ static void abre_musica(App *app, int i)
     }
 }
 
-static void para_som(App *app);
+/* ---------------------------------------------------------------------------
+ * As faixas separadas: para silenciar o instrumento de quem erra, a faixa
+ * dele (guitar.ogg, bass.ogg...) é carregada à parte, e o resto vira a
+ * música. Só com "Silenciar ao errar" ligado e só se a música tiver a faixa
+ * daquele instrumento (uma música com só song.ogg, ou um MP3 inteiro, fica
+ * como está). Cada faixa separada ocupa a memória de uma música inteira.
+ * O baixo sem bass.ogg usa a rhythm.ogg: nas músicas da época do Guitar
+ * Hero, o baixo vem nela.
+ * ------------------------------------------------------------------------- */
+static const char *const FAIXA_DO_INSTRUMENTO[INSTR_N][2] = {
+    [INSTR_GUITARRA] = { "guitar" }, [INSTR_BAIXO] = { "bass", "rhythm" }, [INSTR_RITMICA] = { "rhythm" },
+    [INSTR_COOP] = { "guitar" }, [INSTR_TECLADO] = { "keys" },
+};
+
+/* o arquivo da música cujo nome (sem a extensão) é "base"; -1 = não tem */
+static int arquivo_da_faixa(const Musica *m, const char *base)
+{
+    const size_t n = SDL_strlen(base);
+    for (int k = 0; k < m->n_faixas; k++)
+        if (SDL_strncasecmp(m->faixas[k], base, n) == 0 && m->faixas[k][n] == '.') return k;
+    return -1;
+}
+
+static int arquivo_do_instrumento(const Musica *m, Instrumento instr)
+{
+    for (int c = 0; c < 2 && FAIXA_DO_INSTRUMENTO[instr][c]; c++) {
+        const int arq = arquivo_da_faixa(m, FAIXA_DO_INSTRUMENTO[instr][c]);
+        if (arq >= 0) return arq;
+    }
+    return -1;
+}
+
+/* quais faixas da música i separar, para os jogadores ativos agora */
+static Separacao separacao_para(const App *app, int i)
+{
+    Separacao s = { .n_saidas = 1 };
+    for (int k = 0; k < GAME_MAX_JOGADORES; k++) s.faixa_do_jogador[k] = -1;
+    const Game *g = &app->game;
+    if (i < 0 || i >= app->n_musicas || !g->opcoes.silenciar || g->tela == TELA_AUDIO) return s;
+    const Musica *m = &app->musicas[i];
+    for (int k = 0; k < GAME_MAX_JOGADORES; k++) {
+        if (!g->jog[k].ativo) continue;
+        const int arq = arquivo_do_instrumento(m, g->jog[k].instrumento);
+        if (arq < 0) continue;
+        int saida = -1;   /* dois jogadores no mesmo instrumento: a mesma faixa */
+        for (int o = 0; o < k; o++)
+            if (s.faixa_do_jogador[o] >= 0 && s.arquivo[s.faixa_do_jogador[o]] == arq) saida = s.faixa_do_jogador[o];
+        if (saida < 0 && s.n_saidas - 1 < AUDIO_MAX_FAIXAS) {
+            saida = s.n_saidas - 1;
+            s.arquivo[saida] = arq;
+            s.n_saidas++;
+            s.assinatura |= 1u << arq;
+        }
+        s.faixa_do_jogador[k] = saida;
+    }
+    if (i == app->sep_nao_coube && s.n_saidas >= app->sep_nao_coube_saidas) {   /* assim já não coube */
+        s = (Separacao){ .n_saidas = 1 };
+        for (int k = 0; k < GAME_MAX_JOGADORES; k++) s.faixa_do_jogador[k] = -1;
+    }
+    return s;
+}
+
+static void libera_faixas(App *app)
+{
+    for (int f = 0; f < AUDIO_MAX_FAIXAS; f++) Pcm_free(&app->faixas[f]);
+    app->sep = (Separacao){ .n_saidas = 1 };
+    for (int k = 0; k < GAME_MAX_JOGADORES; k++) app->sep.faixa_do_jogador[k] = -1;
+}
 
 static void comeca_carga(App *app, int i)
 {
     if (i < 0 || i >= app->n_musicas) return;
     Carregador_quit(&app->carga);   /* se outra estava carregando, cancela */
     app->carga_indice  = i;
+    if (i != app->sep_nao_coube) app->sep_nao_coube = -1;   /* outra música: a próxima vez tenta separar de novo */
+    app->carga_sep     = separacao_para(app, i);
     app->info_carga[0] = '\0';
 
     /* a música anterior sai da memória antes da carga: senão, no pico, ficam
        as duas mais a soma em 32 bits, o que pesa num aparelho com pouca RAM */
     if (app->tocando != SOM_NADA) para_som(app);
     Pcm_free(&app->pcm);
+    libera_faixas(app);
     app->pcm_indice = -1;
 
     const Musica *m = &app->musicas[i];
     char arquivos[CARREGADOR_MAX_FAIXAS][512];
-    for (int k = 0; k < m->n_faixas; k++) Musica_path(m, m->faixas[k], arquivos[k], sizeof(arquivos[k]));
-    SDL_Log("[carga] %s: %d faixa(s)%s", m->nome, m->n_faixas, m->ignoradas ? " (alguma faixa em formato nao suportado)" : "");
-    Carregador_start(&app->carga, (const char (*)[512])arquivos, m->n_faixas);
+    int destino[CARREGADOR_MAX_FAIXAS];
+    for (int k = 0; k < m->n_faixas; k++) {
+        Musica_path(m, m->faixas[k], arquivos[k], sizeof(arquivos[k]));
+        destino[k] = 0;
+        for (int f = 0; f < app->carga_sep.n_saidas - 1; f++)
+            if (app->carga_sep.arquivo[f] == k) destino[k] = 1 + f;   /* a saída 0 é a música */
+    }
+    SDL_Log("[carga] %s: %d faixa(s)%s, %d separada(s) para silenciar no erro", m->nome, m->n_faixas,
+            m->ignoradas ? " (alguma faixa em formato nao suportado)" : "", app->carga_sep.n_saidas - 1);
+    Carregador_start(&app->carga, (const char (*)[512])arquivos, destino, m->n_faixas, app->carga_sep.n_saidas);
 }
 
 /* ---------------------------------------------------------------------------
@@ -495,16 +602,35 @@ static void gera_cliques(App *app)
 /* começo da partida: a música, se ela foi decodificada; senão, o metrônomo.
  * Começa em g->inicio: negativo é o silêncio de preparação (a pista já
  * anda); na prática, um pouco antes do trecho. */
+/* Quem silencia qual faixa, refeito no começo de cada partida: a música
+   carregada serve enquanto as faixas separadas forem as mesmas, mas os
+   jogadores podem ter trocado de instrumento entre si (guitarra <-> baixo). */
+static void refaz_faixas_dos_jogadores(App *app)
+{
+    const Separacao quer = separacao_para(app, app->pcm_indice);
+    for (int k = 0; k < GAME_MAX_JOGADORES; k++) {
+        app->sep.faixa_do_jogador[k] = -1;
+        if (quer.faixa_do_jogador[k] < 0) continue;
+        const int arq = quer.arquivo[quer.faixa_do_jogador[k]];
+        for (int f = 0; f < app->sep.n_saidas - 1; f++)
+            if (app->sep.arquivo[f] == arq) app->sep.faixa_do_jogador[k] = f;
+    }
+}
+
 static void comeca_som_partida(App *app)
 {
     const Game *g = &app->game;
     Audio_stop(&app->audio);
     if (g->musica >= 0 && g->musica == app->pcm_indice && g->duracao_audio > 0.0) {
-        Audio_play(&app->audio, &app->pcm, g->inicio);
+        refaz_faixas_dos_jogadores(app);
+        const Pcm *faixas[AUDIO_MAX_FAIXAS];
+        for (int f = 0; f < app->sep.n_saidas - 1; f++) faixas[f] = &app->faixas[f];
+        Audio_play(&app->audio, &app->pcm, faixas, app->sep.n_saidas - 1, g->inicio);
     } else {
         gera_cliques(app);
-        Audio_play(&app->audio, &app->cliques, g->inicio);
+        Audio_play(&app->audio, &app->cliques, NULL, 0, g->inicio);
     }
+    app->erro_modo = -1;   /* o som de erro é pedido de novo */
     app->tocando         = SOM_PARTIDA;
     app->partida_tocando = g->partida;
     app->salto_feito     = g->salto;
@@ -515,20 +641,86 @@ static void confere_carga(App *app)
 {
     const EstadoCarga e = Carregador_state(&app->carga);
     if (e == CARGA_PRONTO) {
-        if (app->tocando == SOM_TESTE) para_som(app);   /* o Pcm antigo vai ser liberado */
+        if (app->tocando != SOM_NADA) para_som(app);   /* os Pcm antigos vão ser liberados */
         Pcm_free(&app->pcm);
+        libera_faixas(app);
         const double seg = app->carga.segundos, audio = app->carga.segundos_audio;
-        Carregador_take(&app->carga, &app->pcm);
+        Pcm saidas[CARREGADOR_MAX_SAIDAS];
+        Carregador_take(&app->carga, saidas);
+        app->pcm = saidas[0];
+        for (int f = 0; f < app->carga_sep.n_saidas - 1; f++) app->faixas[f] = saidas[1 + f];
+        app->sep        = app->carga_sep;
         app->pcm_indice = app->carga_indice;
         SDL_snprintf(app->info_carga, sizeof(app->info_carga), T("Carregada: %.1f s de música em %.2f s (%.0fx)"),
                      (double)app->pcm.frames / AUDIO_TAXA, seg, seg > 0 ? audio / seg : 0.0);
-        SDL_Log("[carga] pronta: %.1f s de musica, %.1f MB na memoria", (double)app->pcm.frames / AUDIO_TAXA,
-                (double)app->pcm.frames * AUDIO_CANAIS * sizeof(Sint16) / (1024.0 * 1024.0));
+        SDL_Log("[carga] pronta: %.1f s de musica, %.1f MB na memoria (com %d faixa(s) separada(s))",
+                (double)app->pcm.frames / AUDIO_TAXA,
+                (double)app->pcm.frames * AUDIO_CANAIS * sizeof(Sint16) * app->sep.n_saidas / (1024.0 * 1024.0),
+                app->sep.n_saidas - 1);
         Game_audio_ready(&app->game, true, (double)app->pcm.frames / AUDIO_TAXA);
+    } else if (e == CARGA_ERRO && app->carga.sem_espaco && app->carga_sep.n_saidas > 1) {
+        /* com as faixas à parte (cada uma do tamanho da música inteira) não
+           coube: carrega de novo tudo junto. Perde o silêncio no erro, mas toca */
+        SDL_Log("[carga] com %d faixa(s) separada(s) nao coube: carregando tudo junto", app->carga_sep.n_saidas - 1);
+        app->sep_nao_coube        = app->carga_indice;
+        app->sep_nao_coube_saidas = app->carga_sep.n_saidas;
+        Game_aviso(&app->game, N_("Pouca memória: o instrumento não vai silenciar"));
+        comeca_carga(app, app->carga_indice);
     } else if (e == CARGA_ERRO) {
         SDL_snprintf(app->info_carga, sizeof(app->info_carga), T("Erro: %s"), app->carga.erro);
-        Game_audio_ready(&app->game, false, 0.0);   /* só faz algo se estiver esperando */
+        /* só fazem algo se o jogo estiver esperando a carga. Sem espaço, a
+           partida não começa (tocar uma música inteira sem som não serve);
+           com outro erro (arquivo estragado), ela vai com o metrônomo */
+        if (app->carga.sem_espaco) Game_audio_refused(&app->game, N_("Música longa demais para a memória livre"));
+        else                       Game_audio_ready(&app->game, false, 0.0);
     }
+}
+
+/* ---------------------------------------------------------------------------
+ * A MÚSICA SAI DA MEMÓRIA AQUI.
+ *
+ * A música decodificada (app->pcm) é grande: 11 MB por minuto (48 kHz,
+ * estéreo, 16 bits), então 57 MB numa de 5 minutos e 230 MB numa de 20. O
+ * metrônomo (app->cliques, quando não há áudio) ocupa o mesmo tanto. Ela só
+ * fica na memória enquanto o jogador está com ela:
+ *   - na preparação, na carga, na tela da prática e na partida (com a pausa,
+ *     o "Jogar de novo" e o "Escolher o trecho": nada disso carrega de novo);
+ *   - na tela de teste de áudio, que toca a primeira música da lista.
+ * Saindo disso (de volta para a lista de músicas, ou para qualquer menu), ela
+ * é liberada no mesmo frame, e uma carga ainda em andamento é cancelada. Voltar
+ * para a mesma música depois carrega de novo: é o preço de não deixar
+ * centenas de MB presos enquanto o jogador anda pelos menus.
+ * A outra saída é a carga de outra música (comeca_carga), que libera a
+ * anterior antes de começar, para as duas nunca estarem juntas na memória.
+ * ------------------------------------------------------------------------- */
+static bool precisa_da_musica(const Game *g)
+{
+    switch (g->tela) {
+    case TELA_PREPARAR: case TELA_CARREGANDO: case TELA_PRATICA: case TELA_JOGO: case TELA_AUDIO:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void libera_musica_fora_de_uso(App *app)
+{
+    if (precisa_da_musica(&app->game)) return;
+    if (Carregador_state(&app->carga) != CARGA_PARADO) {   /* uma carga que ninguém vai usar */
+        Carregador_quit(&app->carga);
+        app->info_carga[0] = '\0';
+        SDL_Log("[memoria] carga cancelada: o jogador saiu da musica");
+    }
+    if (!app->pcm.amostras && !app->cliques.amostras) return;
+    const double mb = (double)(app->pcm.frames * app->sep.n_saidas + app->cliques.frames) * AUDIO_CANAIS * sizeof(Sint16) /
+                      (1024.0 * 1024.0);
+    if (app->tocando != SOM_NADA) para_som(app);   /* o áudio não pode ler o que vai ser liberado */
+    Pcm_free(&app->pcm);
+    libera_faixas(app);
+    Pcm_free(&app->cliques);
+    app->pcm_indice    = -1;
+    app->info_carga[0] = '\0';   /* a tela de teste de áudio não diz mais "carregada" */
+    SDL_Log("[memoria] musica liberada: %.1f MB (livre agora: %d MB)", mb, Carregador_free_memory_mb());
 }
 
 /* O que deve estar tocando sai do estado do jogo (e não de eventos soltos):
@@ -552,22 +744,72 @@ static void sincroniza_som(App *app)
         para_som(app);
     }
     if (app->tocando == SOM_TESTE && g->tela != TELA_AUDIO) para_som(app);
-
-    Audio_update(&app->audio);
 }
 
-/* som de erro: o instrumento de quem errou "engasga" (um por frame basta) */
-static void som_de_erro(App *app)
+/* Os sons de erro (assets/sounds, CREDITOS.txt): os quatro, ou nenhum (aí
+   fica o gerado por código). No formato do jogo: s16, estéreo, 48 kHz. */
+static void carrega_sons_de_erro(App *app, const char *pasta_assets)
+{
+    static const char *const NOMES[4] = { "weird_guitar_9.wav", "weird_guitar_10.wav", "weird_guitar_11.wav",
+                                          "weird_guitar_13.wav" };
+    const SDL_AudioSpec nosso = { SDL_AUDIO_S16, AUDIO_CANAIS, AUDIO_TAXA };
+    for (int k = 0; k < 4; k++) {
+        char caminho[600];
+        SDL_snprintf(caminho, sizeof(caminho), "%ssounds/%s", pasta_assets, NOMES[k]);
+        SDL_AudioSpec spec;
+        Uint8 *dados = NULL, *conv = NULL;
+        Uint32 bytes = 0;
+        int conv_bytes = 0;
+        const bool ok = SDL_LoadWAV(caminho, &spec, &dados, &bytes) &&
+                        SDL_ConvertAudioSamples(&spec, dados, (int)bytes, &nosso, &conv, &conv_bytes);
+        SDL_free(dados);
+        if (!ok) {
+            SDL_Log("[audio] sem o som de erro %s: %s (fica o gerado por codigo)", caminho, SDL_GetError());
+            SDL_free(conv);
+            for (int o = 0; o < k; o++) Pcm_free(&app->erro_wav[o]);
+            app->n_erro_wav = 0;
+            return;
+        }
+        app->erro_wav[k] = (Pcm){ (Sint16 *)conv, conv_bytes / (AUDIO_CANAIS * (int)sizeof(Sint16)) };
+    }
+    app->n_erro_wav = 4;
+    SDL_Log("[audio] sons de erro: %s, %s, %s e %s (de eliw777, CC BY 4.0)", NOMES[0], NOMES[1], NOMES[2], NOMES[3]);
+}
+
+/* O erro, no som, a cada frame (depois do Game_update, que decide quem está
+ * errando): a faixa de cada instrumento fica em silêncio se todos os jogadores
+ * dela estão errando, e o som de erro toca enquanto o jogo pedir. Os sons se
+ * revezam: 9, 10 e 11 no normal, o 13 nos trechos frenéticos. O baixo toca
+ * mais grave e o teclado, um pouco mais agudo. */
+static void som_do_erro(App *app)
 {
     const Game *g = &app->game;
-    if (!g->opcoes.som_erro || g->tela != TELA_JOGO) return;
-    for (int i = 0; i < g->n_eventos; i++) {
-        const EventoJogo *e = &g->eventos[i];
-        if (e->tipo != EV_ERRO && e->tipo != EV_TOQUE_ERRADO) continue;
-        Audio_effect(&app->audio, &app->som_erro[g->jog[e->jogador].instrumento]);
-        app->sons_erro++;
-        return;
+    if (app->tocando != SOM_PARTIDA) return;
+
+    for (int f = 0; f < app->sep.n_saidas - 1; f++) {
+        bool alguem = false, toca = false;
+        for (int k = 0; k < GAME_MAX_JOGADORES; k++) {
+            if (app->sep.faixa_do_jogador[k] != f || !g->jog[k].ativo) continue;
+            alguem = true;
+            toca  |= !Game_instrumento_mudo(g, k);
+        }
+        Audio_set_track_gain(&app->audio, f, (!alguem || toca) ? 1.0f : 0.0f);
     }
+
+    Instrumento instr = INSTR_GUITARRA;
+    const int modo = Game_som_de_erro(g, &instr);
+    if (modo != ERRO_SOM_NADA && (modo != app->erro_modo || instr != app->erro_instr)) {
+        const Pcm *sons[3];
+        int n = 0;
+        if (app->n_erro_wav == 4 && modo == ERRO_SOM_FRENETICO) sons[n++] = &app->erro_wav[3];
+        else if (app->n_erro_wav == 4) { sons[n++] = &app->erro_wav[0]; sons[n++] = &app->erro_wav[1]; sons[n++] = &app->erro_wav[2]; }
+        else sons[n++] = &app->som_erro[instr];   /* sem os arquivos: o gerado por código */
+        const double passo = app->n_erro_wav == 4 ? (instr == INSTR_BAIXO ? 0.75 : (instr == INSTR_TECLADO ? 1.15 : 1.0)) : 1.0;
+        Audio_error_sounds(&app->audio, sons, n, passo);
+    }
+    if (modo != app->erro_modo) Audio_error_loop(&app->audio, modo != ERRO_SOM_NADA);
+    app->erro_modo  = modo;
+    app->erro_instr = instr;
 }
 
 /* ---------------------------------------------------------------------------
@@ -582,14 +824,24 @@ static void atende_pedido(App *app)
     case PEDIDO_RESTAURAR_CONTROLES: Input_reset_defaults(&app->input, j);                       break;
     case PEDIDO_TROCAR_ANALOGICO:    Input_toggle_stick(&app->input, j);                         break;
     case PEDIDO_TROCAR_FRONTAIS:     Input_cycle_layout(&app->input, j);                         break;
+    case PEDIDO_CALIBRAR_WHAMMY:     Input_calibrate_start(&app->input, j);                      break;
     case PEDIDO_SAIR:                app->sair = true;                                        break;
     case PEDIDO_ABRIR_MUSICA:        abre_musica(app, i);                                     break;
 
     case PEDIDO_CARREGAR_MUSICA:   /* já decodificada, ou decodificando (a prática pede antes): não recomeça */
-        if (app->pcm_indice == i)
-            Game_audio_ready(&app->game, true, (double)app->pcm.frames / AUDIO_TAXA);
-        else if (Carregador_state(&app->carga) != CARGA_ANDANDO || app->carga_indice != i)
-            comeca_carga(app, i);
+        /* esta mesma música acabou de ficar pronta, ainda não recolhida: vale (um
+           erro antigo, de outra carga, não: comeca_carga recomeça por cima dele) */
+        /* (a música serve se tiver as mesmas faixas separadas: trocar de
+           instrumento, ou o "Silenciar ao errar", pede outra carga) */
+        {
+            const unsigned quer = separacao_para(app, i).assinatura;
+            const bool mesma_carga = app->carga_indice == i && app->carga_sep.assinatura == quer;
+            if (Carregador_state(&app->carga) == CARGA_PRONTO && mesma_carga) confere_carga(app);
+            if (app->pcm_indice == i && app->sep.assinatura == quer)
+                Game_audio_ready(&app->game, true, (double)app->pcm.frames / AUDIO_TAXA);
+            else if (Carregador_state(&app->carga) != CARGA_ANDANDO || !mesma_carga)
+                comeca_carga(app, i);
+        }
         break;
 
     case PEDIDO_CANCELAR_CARGA:
@@ -634,7 +886,7 @@ static void atende_pedido(App *app)
         if (app->tocando == SOM_TESTE) {
             Audio_pause(&app->audio, !app->audio.pausado);
         } else {
-            Audio_play(&app->audio, &app->pcm, 0.0);
+            Audio_play(&app->audio, &app->pcm, NULL, 0, 0.0);
             app->tocando = SOM_TESTE;
         }
         break;
@@ -649,7 +901,7 @@ static void atende_pedido(App *app)
         break;
 
     case PEDIDO_TOCAR_SOM_ERRO:
-        Audio_effect(&app->audio, &app->som_erro[INSTR_GUITARRA]);
+        Audio_effect(&app->audio, app->n_erro_wav == 4 ? &app->erro_wav[1] : &app->som_erro[INSTR_GUITARRA]);
         break;
 
     case PEDIDO_NENHUM:
@@ -692,15 +944,17 @@ static void log_inicio(App *app)
                 g->guitarra[k] ? "guitarra" : "controle", aparelho ? aparelho : "nenhum");
         if (j->chart.n == 0) SDL_Log("[partida]   J%d: sem notas", k + 1);
     }
-    SDL_Log("[partida] penalidade %s | ajuste de tempo %+d ms | som de erro %s", g->opcoes.penalidade ? "sim" : "nao",
-            g->opcoes.ajuste_ms, g->opcoes.som_erro ? "sim" : "nao");
+    SDL_Log("[partida] penalidade %s | ajuste de tempo %+d ms | som de erro %s (%s) | silenciar ao errar %s, "
+            "%d faixa(s) separada(s)", g->opcoes.penalidade ? "sim" : "nao", g->opcoes.ajuste_ms,
+            g->opcoes.som_erro ? "sim" : "nao", app->n_erro_wav == 4 ? "arquivos" : "gerado", g->opcoes.silenciar ? "sim" : "nao",
+            com_musica ? app->sep.n_saidas - 1 : 0);
     if (Game_praticando(g))
         SDL_Log("[partida] pratica: trecho de %.1f s a %.1f s, velocidade %d%%", g->pratica.ta, g->pratica.tb,
                 g->pratica.ritmo);
     app->logando        = true;
     app->partida_logada = g->partida;
     app->frames_lentos  = 0;
-    app->sons_erro      = 0;
+    app->sons_erro      = app->audio.erro_vezes;   /* a contagem do log começa daqui */
 }
 
 static void log_fim(App *app, const char *como)
@@ -708,8 +962,8 @@ static void log_fim(App *app, const char *como)
     const Game *g = &app->game;
     SDL_Log("[partida] %s em %.1f s | pausas %d | voltas %d | frames lentos %d | saltos do relogio %d | som de erro %s, %d vez(es)",
             como, g->t, g->pausas, g->pratica.voltas, app->frames_lentos, app->audio.saltos,
-            g->opcoes.som_erro ? (app->audio.efeito ? "ligado" : "ligado, mas sem dispositivo") : "desligado",
-            app->sons_erro);
+            g->opcoes.som_erro ? (Audio_ok(&app->audio) ? "ligado" : "ligado, mas sem dispositivo") : "desligado",
+            app->audio.erro_vezes - app->sons_erro);
     for (int k = 0; k < GAME_MAX_JOGADORES; k++) {
         const Jogador *j = &g->jog[k];
         if (!j->ativo) continue;
@@ -750,12 +1004,16 @@ static void monta_hud(App *app, Hud *h, Uint64 agora_ns)
     /* os rótulos são do jogador 1, menos na tela de controles (o escolhido) */
     const int j = app->game.tela == TELA_CONTROLES ? app->game.controles_jogador : 0;
     h->fps             = app->video.fps;
+    h->pior_ms         = (int)app->video.pior_ms;
     h->capturando      = inp->capturando;
     h->captura_jogador = inp->captura_jogador;
     h->captura_resta   = Input_capture_left(inp);
     h->ultimo          = inp->ultimo;
     h->jogador         = j;
     h->analogico       = Input_stick_label(inp, j);
+    h->whammy          = Input_whammy_label(inp, j);
+    h->calibrando      = Input_calibration_step(inp, &h->calibra_resta, &h->calibra_valor);
+    h->calibra_jogador = inp->calibrando;
     h->frontais        = Input_layout_label(inp, j);
     for (int a = 0; a < ACAO_N; a++) {
         h->pad[a]   = Input_pad_label(inp, j, (Acao)a);
@@ -842,7 +1100,9 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     App *app = SDL_calloc(1, sizeof(App));   /* tudo zerado: o Quit aguenta init parcial */
     if (!app) return SDL_APP_FAILURE;
     *appstate = app;
-    app->pcm_indice = -1;
+    app->pcm_indice   = -1;
+    app->sep_nao_coube = -1;
+    app->vsync_pedido = -1;   /* a opção do jogador entra no primeiro frame */
 
     if (!Video_init(&app->video)) return SDL_APP_FAILURE;
     if (!Input_init(&app->input)) return SDL_APP_FAILURE;
@@ -857,6 +1117,9 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     Game_init(&app->game);
     for (int k = 0; k < INSTR_N; k++)   /* o baixo engasga mais grave; o teclado, mais agudo */
         Audio_make_miss(&app->som_erro[k], k == INSTR_BAIXO ? 0.5f : (k == INSTR_TECLADO ? 1.5f : 1.0f));
+    carrega_sons_de_erro(app, pasta);
+    libera_faixas(app);   /* o estado de "nenhuma faixa separada" */
+    app->carga_sep = app->sep;
 
     SDL_snprintf(app->pasta_idiomas, sizeof(app->pasta_idiomas), "%sassets/lang/", SDL_GetBasePath());
     lista_idiomas(app);
@@ -928,13 +1191,29 @@ SDL_AppResult SDL_AppIterate(void *appstate)
     /* 4. LÓGICA: o jogo julga e produz eventos; a pontuação reage a eles */
     Game_update(&app->game, botoes, INPUT_MAX_JOGADORES, &teclado, dt);
     Score_apply_events(&app->game);
-    som_de_erro(app);
+    som_do_erro(app);
 
     /* 5. PEDIDOS do jogo para a plataforma, e o que chegou das threads */
     atende_pedido(app);
     sincroniza_jogadores(app);
+    libera_musica_fora_de_uso(app);
+    switch (Input_calibration_result(&app->input)) {   /* uma calibração do whammy acabou? */
+    case CALIBROU_OK:           Game_aviso(&app->game, N_("Whammy calibrado"));                       break;
+    case CALIBROU_PARADO:       Game_aviso(&app->game, N_("O whammy não mexeu: nada mudou"));         break;
+    case CALIBROU_SEM_CONTROLE: Game_aviso(&app->game, N_("Calibrar o whammy precisa de um controle")); break;
+    default:                    break;
+    }
     aplica_varredura(app);
     acompanha_partida(app, dt);
+
+    /* o vsync segue a opção do jogador (ela muda nas configurações) */
+    if (app->vsync_pedido != (int)app->game.opcoes.vsync) {
+        app->vsync_pedido = app->game.opcoes.vsync;
+        if (!Video_set_vsync(&app->video, app->game.opcoes.vsync) && !app->game.opcoes.vsync)
+            Game_aviso(&app->game, N_("Este aparelho não deixa desligar o VSync"));
+    }
+
+    if (Video_vsync_stuck(&app->video)) Game_aviso(&app->game, N_("Este aparelho não deixa desligar o VSync"));
 
     /* 6. DESENHO */
     Hud hud = {0};
@@ -964,7 +1243,9 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result)
     Audio_quit(&app->audio);
     Pcm_free(&app->cliques);
     for (int k = 0; k < INSTR_N; k++) Pcm_free(&app->som_erro[k]);
+    for (int k = 0; k < 4; k++) Pcm_free(&app->erro_wav[k]);
     Pcm_free(&app->pcm);
+    libera_faixas(app);
     Input_quit(&app->input);
     Video_quit(&app->video);
     Texto_limpa();

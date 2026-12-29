@@ -29,8 +29,18 @@ cp "$PM/Ark Hero.sh" "$PM/port.json" "$PM/README.md" "$PM/gameinfo.xml" "$PM/scr
 # dados do jogo. Copia de verdade, sem symlink: a particao de ROMS e
 # FAT32/exFAT. As musicas de teste nunca vao: tem direitos autorais.
 mkdir -p "$JOGO/assets"
-cp -rL "$ROOT/assets/fonts" "$ROOT/assets/images" "$ROOT/assets/lang" "$JOGO/assets/"
+cp -rL "$ROOT/assets/fonts" "$ROOT/assets/images" "$ROOT/assets/lang" "$ROOT/assets/sounds" "$JOGO/assets/"
 "$ROOT/tools/licencas.sh" "$JOGO/licenses"
+# a SDL3 do console leva os patches de third_party/patches/sdl3/ (a zlib pede
+# que uma versao alterada diga que foi alterada)
+cat >> "$JOGO/licenses/LICENSE.SDL3.txt" <<'NOTA'
+
+---
+This build of SDL3 is patched by the Ark Hero project: it adds the "mali"
+video driver (Mali fbdev EGL, for devices without /dev/dri), ported from the
+SDL2 mali-fbdev driver that EmuELEC ships. Same zlib license. The patch is in
+third_party/patches/sdl3/ at https://github.com/jvses/Ark_hero
+NOTA
 
 mkdir -p "$JOGO/songs"
 cp "$ROOT/packaging/PUT_YOUR_SONGS_HERE.txt" "$JOGO/songs/"

@@ -33,9 +33,31 @@ echo "==> Ark Hero | arch=$ARCH | jobs=$JOBS"
 echo "==> glibc do ambiente de build: $(ldd --version | head -1)"
 
 # ---------------------------------------------------------------------------
-# 1) SDL3 -- so compila se ainda nao existir. Esse passo e o demorado
-#    (emulado em arm64 pode levar bastante); depois fica cacheado no disco.
+# 1) SDL3 -- so compila se ainda nao existir (ou se os patches mudaram). Esse
+#    passo e o demorado (emulado em arm64 pode levar bastante); depois fica
+#    cacheado no disco.
+#
+#    No Linux, a SDL3 recebe os patches de third_party/patches/sdl3/ (hoje, o
+#    backend de video "mali", para aparelhos com o driver Mali no framebuffer
+#    e sem /dev/dri, como o EmuELEC dos Amlogic: veja o README de la). O
+#    Windows usa a SDL3 sem mudanca.
 # ---------------------------------------------------------------------------
+PATCHES=()
+SDL_OPCOES=()
+if [ "$ARCH" != "windows" ]; then
+    for p in "$ROOT"/third_party/patches/sdl3/*.patch; do
+        [ -f "$p" ] && PATCHES+=("$p")
+    done
+    SDL_OPCOES=(-DSDL_MALI=ON)
+fi
+# a "assinatura" dos patches: se mudar, a SDL3 em cache esta velha
+ASSINATURA="sem patches"
+[ ${#PATCHES[@]} -gt 0 ] && ASSINATURA="$(cat "${PATCHES[@]}" | sha256sum | cut -d' ' -f1)"
+if [ -f "$SDL_PREFIX/$SDL_PRONTA" ] && [ "$(cat "$SDL_PREFIX/.patches" 2>/dev/null || echo 'sem patches')" != "$ASSINATURA" ]; then
+    echo "==> os patches da SDL3 mudaram: compilando de novo"
+    rm -rf "$SDL_PREFIX"
+fi
+
 if [ ! -f "$SDL_PREFIX/$SDL_PRONTA" ]; then
     TARBALL="$(ls -1 "$ROOT"/third_party/src/SDL3-*.tar.gz | head -1)"
     [ -f "$TARBALL" ] || { echo "ERRO: tarball da SDL3 nao encontrado em third_party/src/"; exit 1; }
@@ -44,6 +66,10 @@ if [ ! -f "$SDL_PREFIX/$SDL_PRONTA" ]; then
     echo "==> extraindo $(basename "$TARBALL")"
     rm -rf "$SRCDIR"; mkdir -p "$SRCDIR"
     tar xzf "$TARBALL" -C "$SRCDIR" --strip-components=1
+    for p in "${PATCHES[@]}"; do
+        echo "==> aplicando $(basename "$p")"
+        patch -d "$SRCDIR" -p1 --forward --quiet < "$p"
+    done
 
     # Limpa tambem o diretorio de build: um cache de CMake de um configure
     # que falhou (dependencia faltando, por exemplo) guarda variaveis que
@@ -59,11 +85,13 @@ if [ ! -f "$SDL_PREFIX/$SDL_PRONTA" ]; then
         -DSDL_TESTS=OFF \
         -DSDL_EXAMPLES=OFF \
         -DSDL_TEST_LIBRARY=OFF \
-        -DSDL_INSTALL_TESTS=OFF
+        -DSDL_INSTALL_TESTS=OFF \
+        "${SDL_OPCOES[@]}"
 
     echo "==> compilando SDL3 (demora)"
     cmake --build "$ROOT/build/sdl3-$ARCH" -j "$JOBS"
     cmake --install "$ROOT/build/sdl3-$ARCH"
+    echo "$ASSINATURA" > "$SDL_PREFIX/.patches"
 else
     echo "==> SDL3 ja compilada em $SDL_PREFIX (apague a pasta pra refazer)"
 fi
@@ -170,6 +198,9 @@ find "$OUT" -name 'libSDL3.so.0.*' -type f -exec strip --strip-unneeded {} \; 2>
 echo
 echo "==> pronto. artefatos em prebuilt/$ARCH:"
 ls -la "$OUT"
+echo
+echo "==> backends de video na SDL3 do pacote (o mali vem do patch):"
+{ strings "$(ls "$OUT"/libSDL3.so.0.* | head -1)" | grep -xE 'x11|wayland|kmsdrm|mali|offscreen|dummy' | sort -u | tr '\n' ' '; } || true; echo
 echo
 echo "==> versao minima de glibc exigida pelo binario:"
 objdump -T "$OUT/arkhero.$ARCH" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -3 || true

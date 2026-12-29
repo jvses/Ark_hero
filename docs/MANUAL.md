@@ -39,6 +39,12 @@ Cada música é uma pasta com:
 - o áudio: `song`, `guitar`, `bass`, `rhythm`, `keys`, `vocals`, `drums`... em
   `.opus`, `.ogg`, `.mp3` ou `.wav`. As faixas separadas são misturadas.
 
+Com "Silenciar ao errar" ligado, a faixa do instrumento de quem joga fica à
+parte (`guitar` para a guitarra e o co-op, `bass` para o baixo, ou `rhythm`
+se não houver `bass`, como nas músicas da época do Guitar Hero; `rhythm` para
+a rítmica, `keys` para o teclado). Uma música que é um áudio só (só a `song`,
+ou um MP3 inteiro) não tem como silenciar o instrumento: ela toca normal.
+
 Onde colocar:
 
 - no console: `ports/arkhero/songs/`;
@@ -97,8 +103,10 @@ O resto vale para os dois modos:
   até 4x.
 - **Star power:** as notas com anel ciano formam frases. Uma frase inteira
   acertada enche 25% do medidor, e o whammy num sustain dessas frases enche
-  mais. Com o medidor em 50% ou mais, aperte o botão de star power: o
-  multiplicador dobra enquanto o medidor esvazia (16 s, cheio).
+  mais. Errar uma nota da frase perde a frase: as notas que faltam dela
+  voltam às cores normais. Com o medidor em 50% ou mais, aperte o botão de
+  star power: o multiplicador dobra enquanto o medidor esvazia (16 s,
+  cheio).
 - **Penalidade:** apertar (ou palhetar) sem nota quebra o combo. Pode ser
   desligada.
 
@@ -115,6 +123,10 @@ você retomar o ritmo. Até a música chegar de novo onde parou:
 - apertar fora de nota não pune;
 - o sustain que estava segurado e o star power ficam como estavam.
 
+O ponto onde você parou fica marcado até a música passar dele: pausar de
+novo no meio dessa volta retoma do mesmo lugar (2 segundos antes de onde
+parou da primeira vez), em vez de voltar mais 2 segundos a cada pausa.
+
 Se o controle de alguém desconecta no meio da música, quem ficou continua
 jogando e as notas de quem caiu só passam. Se não sobra ninguém, a partida
 pausa.
@@ -130,8 +142,8 @@ Para treinar um trecho difícil, em loop e mais devagar, sem contar recorde.
      "Solo"...), as mesmas do Clone Hero. Se o chart não tiver partes, o jogo
      cria uma a cada 8 compassos ("Compasso 1", "Compasso 9"...). Embaixo
      aparecem o tempo e quantas notas o trecho tem;
-   - **Velocidade da música:** de 50% a 100%, de 5 em 5. A velocidade menor
-     também deixa o som mais grave, como uma fita mais lenta;
+   - **Velocidade da música:** de 50% a 100%, de 5 em 5. A música fica mais
+     lenta no mesmo tom (o jogo "estica" o som sem deixar grave);
    - **Começar.** O áudio já vai carregando enquanto você escolhe.
 3. **O trecho** começa 2 segundos antes de A, com uma contagem. Ao chegar em
    B, volta para A sozinho. No alto aparecem a velocidade, o trecho, a volta e
@@ -159,9 +171,11 @@ Para voltar ao jogo normal, use **Jogar** no menu inicial.
 | Mostrar acertos | "Perfeito / Bom / Errou" e o erro em ms, sobre a pista |
 | Ajuste de tempo | compensa o atraso do som ou da tela, de -300 a +300 ms. Use a sugestão do resultado |
 | Modo canhoto | inverte a ordem das faixas |
-| Mostrar FPS | os quadros por segundo, no canto |
+| Mostrar FPS | os quadros por segundo, no canto, e o frame mais lento do último segundo (em ms): um engasgo aparece ali |
+| VSync | esperar a tela a cada quadro (ligado, o normal). Desligado, o jogo desenha o mais rápido que der: o FPS mostra quanto o aparelho aguenta e onde ele engasga |
 | Volume | de 0 a 100% |
-| Som de erro | o instrumento "engasga" quando você erra |
+| Som de erro | quando você erra, uma guitarra desafinada toca em repetição até você acertar de novo (ou até 1,5 s depois do último erro). Nos trechos com muitas notas (8 ou mais por segundo), o som é mais frenético. No baixo ele sai mais grave, no teclado mais agudo |
+| Silenciar ao errar | ligado (o padrão), o seu instrumento some da música quando você erra e volta na próxima nota certa. Só funciona nas músicas com a faixa do instrumento separada (veja [As músicas](#as-músicas)). Com dois jogadores no mesmo instrumento, a faixa só some quando os dois estão errando |
 | Idioma | português, inglês ou espanhol. Na primeira vez, o do sistema |
 | Teste de áudio | toca a primeira música da lista e mostra os relógios do áudio |
 
@@ -178,6 +192,22 @@ padrão.
 
 - **Guitarras USB** são reconhecidas como guitarra. Mapeie os trastes uma vez
   e eles ficam salvos na conta.
+- **Calibrar whammy** (em Controles): o jogo pede para soltar o whammy por
+  2 segundos e depois empurrá-lo até o fim por 4. Ele guarda o valor solto e
+  o do fim do curso, e descobre sozinho qual analógico é o whammy. Use se o
+  whammy parecer sempre apertado, ou fraco demais. A linha mostra como ele é
+  lido: "guitarra" (o padrão das guitarras: solto numa ponta do eixo),
+  "calibrado" ou "analógico" (um controle comum: vale qualquer lado). A conta
+  guarda o whammy de cada tipo de controle à parte: o controle comum e a
+  guitarra têm cada um o seu analógico e a sua calibração, e mexer num não
+  muda o outro. Trocar o analógico do whammy desfaz a calibração daquele tipo.
+- **Como o jogo sabe que é uma guitarra:** pelo que a SDL informa, pelo nome
+  do controle ("Guitar"), ou pelo whammy parado numa ponta do eixo logo que
+  ela conecta (o caso das guitarras de Xbox 360 pelo receptor sem fio, no
+  Linux). O log diz quando ele concluiu que é uma guitarra.
+- **Star power nas guitarras:** pelo botão (Select/Back, ou o que você
+  mapear). O "analógico para cima" não vale nelas: numa guitarra Rock Band
+  esse eixo é o seletor de efeitos.
 - **Teclado:** pode ser dividido entre jogadores. Cada um escolhe teclas que
   não se repitam; o cartão avisa se faltam teclas ou se há teclas repetidas.
 - **Select + Start** fecha o jogo no console.
@@ -223,5 +253,17 @@ Na pasta de dados:
 - **O controle não responde:** remapeie em Controles. Controles sem fio que
   dividem um mesmo receptor USB ainda podem se confundir; um por receptor
   funciona melhor.
+- **"Música longa demais para a memória livre":** a música, já misturada,
+  ocupa uns 11 MB por minuto, e o jogo só carrega se ela couber na memória
+  livre do aparelho, com folga. Num aparelho com 1 GB, isso passa de uma hora
+  de música; o aviso só aparece em músicas enormes ou com outra coisa pesada
+  aberta. A música só fica na memória enquanto você está nela: voltar para a
+  lista (ou para qualquer menu) a libera, e escolher a mesma de novo carrega
+  outra vez.
+  Com "Silenciar ao errar", cada faixa separada ocupa o mesmo tanto que a
+  música inteira. Se assim não couber, o jogo avisa "Pouca memória: o
+  instrumento não vai silenciar" e carrega a música inteira misturada.
+- **O jogo engasga em algum trecho:** ligue "Mostrar FPS" e desligue o VSync
+  para ver o FPS e o frame mais lento de cada segundo.
 - **Algo deu errado:** o `log.txt` registra o que o jogo achou, o que carregou
   e um resumo de cada partida. Mande ele junto quando relatar um problema.

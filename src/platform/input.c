@@ -9,6 +9,8 @@
 #define ALAVANCA_LIGA   (-26000)  /* analógico acima disso (Y negativo = cima) = star power */
 #define ALAVANCA_DESLIGA (-16000)
 #define WHAMMY_ZONA_MORTA 0.20f   /* folga do analógico parado, em fração do curso */
+#define WHAMMY_FOLGA      0.08f   /* guitarra: folga perto do whammy solto, em fração do curso */
+#define CALIBRA_MINIMO    6000    /* calibrando: o whammy tem de andar pelo menos isso no eixo */
 
 /* eixos (X, Y) de cada analógico: [0] = esquerdo, [1] = direito */
 static const SDL_GamepadAxis EIXO_X[2] = { SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_RIGHTX };
@@ -67,7 +69,16 @@ static void padrao(Perfil *p, int j)
     SDL_memcpy(p->mapa, PADRAO, sizeof(PADRAO));
     if (j > 0)
         for (int a = 0; a < ACAO_N; a++) p->mapa[a].tecla = SDL_SCANCODE_UNKNOWN;
-    p->analogico = 0;
+    /* o controle comum: whammy (e star power para cima) no esquerdo; a
+       guitarra: no direito, onde a SDL põe o whammy das guitarras */
+    p->whammy[WHAMMY_CONTROLE] = (Whammy){ .analogico = 0 };
+    p->whammy[WHAMMY_GUITARRA] = (Whammy){ .analogico = 1 };
+}
+
+/* o tipo do controle do espaço j (sem controle: o comum) */
+static int tipo_whammy(const Controle *c)
+{
+    return c->guitarra ? WHAMMY_GUITARRA : WHAMMY_CONTROLE;
 }
 
 /* j fora de 0..3 vira o jogador 1 (nunca lê fora dos vetores) */
@@ -204,9 +215,17 @@ static void salva(const Input *inp, int j)
     if (usado < (int)sizeof(texto)) {
         static const char *const FRONTAIS[FRONTAIS_N] = { "auto", "xbox", "nintendo" };
         usado += SDL_snprintf(texto + usado, sizeof(texto) - (size_t)usado,
-                              "analogico|%s|-\nfrontais|%s|-\nmodo|%s|-\n", p->analogico ? "direito" : "esquerdo",
+                              "analogico|%s|-\nanalogico_guitarra|%s|-\nfrontais|%s|-\nmodo|%s|-\n",
+                              p->whammy[WHAMMY_CONTROLE].analogico ? "direito" : "esquerdo",
+                              p->whammy[WHAMMY_GUITARRA].analogico ? "direito" : "esquerdo",
                               FRONTAIS[p->frontais], p->guitarra ? "guitarra" : "controle");
     }
+    /* a calibração de cada tipo: o eixo do whammy solto|no fim do curso */
+    static const char *const CAL[WHAMMY_TIPOS] = { "whammy_controle", "whammy_guitarra" };
+    for (int t = 0; t < WHAMMY_TIPOS; t++)
+        if (p->whammy[t].calibrado && usado < (int)sizeof(texto))
+            usado += SDL_snprintf(texto + usado, sizeof(texto) - (size_t)usado, "%s|%d|%d\n", CAL[t],
+                                  p->whammy[t].solto, p->whammy[t].fundo);
     if (usado >= (int)sizeof(texto)) usado = (int)sizeof(texto) - 1;
 
     if (p->conta[0]) {   /* os perfis das contas ficam numa pasta própria */
@@ -241,8 +260,8 @@ static void carrega(Input *inp, int j)
         const char *tecla = SDL_strtok_r(NULL, "|", &fim_campo);
         if (!id || !pad || !tecla) continue;
 
-        if (SDL_strcmp(id, "analogico") == 0) {
-            p->analogico = SDL_strcmp(pad, "direito") == 0 ? 1 : 0;
+        if (SDL_strcmp(id, "analogico") == 0 || SDL_strcmp(id, "analogico_guitarra") == 0) {
+            p->whammy[id[9] ? WHAMMY_GUITARRA : WHAMMY_CONTROLE].analogico = SDL_strcmp(pad, "direito") == 0 ? 1 : 0;
             continue;
         }
         if (SDL_strcmp(id, "frontais") == 0) {
@@ -252,6 +271,17 @@ static void carrega(Input *inp, int j)
         }
         if (SDL_strcmp(id, "modo") == 0) {
             p->guitarra = SDL_strcmp(pad, "guitarra") == 0;
+            continue;
+        }
+        if (SDL_strcmp(id, "whammy_guitarra") == 0 || SDL_strcmp(id, "whammy_controle") == 0) {
+            const int solto = SDL_atoi(pad), fundo = SDL_atoi(tecla);
+            if (solto >= -32768 && solto <= 32767 && fundo >= -32768 && fundo <= 32767 &&
+                SDL_abs(fundo - solto) >= CALIBRA_MINIMO) {
+                Whammy *w = &p->whammy[SDL_strcmp(id, "whammy_guitarra") == 0 ? WHAMMY_GUITARRA : WHAMMY_CONTROLE];
+                w->calibrado = true;
+                w->solto     = (Sint16)solto;
+                w->fundo     = (Sint16)fundo;
+            }
             continue;
         }
         for (int a = 0; a < ACAO_N_REMAPEAVEIS; a++) {
@@ -374,7 +404,9 @@ bool Input_guitar_mode(const Input *inp, int j)
 void Input_toggle_stick(Input *inp, int j)
 {
     j = jog(j);
-    inp->perfil[j].analogico  = !inp->perfil[j].analogico;
+    Whammy *w = &inp->perfil[j].whammy[tipo_whammy(&inp->ctl[j])];   /* o do controle que está aí */
+    w->analogico = !w->analogico;
+    w->calibrado = false;   /* a calibração era do outro analógico */
     inp->ctl[j].alavanca_cima = false;
     salva(inp, j);
     SDL_Log("[input] jogador %d: whammy e star power no analogico %s", j + 1, Input_stick_label(inp, j));
@@ -575,10 +607,14 @@ static void eixo_gatilho(Input *inp, int j, int lado, Sint16 valor)
 }
 
 /* empurrão forte para cima no analógico = star power (com histerese, para
-   não disparar duas vezes no mesmo empurrão). Não entra na captura. */
+   não disparar duas vezes no mesmo empurrão). Não entra na captura. Numa
+   guitarra, não: o eixo vertical dela é o seletor de efeitos (Rock Band), e
+   uma das posições dele dispararia o star power. Nela, o star power é o botão
+   (Select/Back, ou o que for mapeado). */
 static void alavanca_vertical(Input *inp, int j, Sint16 valor)
 {
     Controle *c = &inp->ctl[j];
+    if (c->guitarra) return;
     const bool antes = c->alavanca_cima;
     const bool agora = antes ? valor < ALAVANCA_DESLIGA : valor < ALAVANCA_LIGA;
     c->alavanca_cima = agora;
@@ -601,7 +637,9 @@ static void analogico_mexeu(Input *inp, int j, int eixo, Sint16 valor)
     SDL_snprintf(inp->ultimo, sizeof(inp->ultimo), "J%d: analogico %s", j + 1, lado ? "direito" : "esquerdo");
     if (inp->capturando == ACAO_WHAMMY && inp->captura_jogador == j) {
         Perfil *p = &inp->perfil[j];
-        p->analogico = lado;
+        Whammy *w = &p->whammy[tipo_whammy(&inp->ctl[j])];
+        if (w->analogico != lado) w->calibrado = false;   /* a calibração era do outro analógico */
+        w->analogico = lado;
         p->mapa[ACAO_WHAMMY].pad = INPUT_FISICO_NENHUM;   /* o whammy é o analógico, não um botão */
         inp->ctl[j].alavanca_cima = false;
         inp->capturando = -1;
@@ -628,12 +666,21 @@ static void conecta(Input *inp, SDL_JoystickID which)
         SDL_Log("[input] nao abri o controle: %s", SDL_GetError());
         return;
     }
-    c->which = which;
+    c->which        = which;
+    c->conectado_ms = SDL_GetTicks();
+    /* Guitarra? A SDL só sabe de algumas (as de Xbox 360 no Windows, as de
+       PS3/PS4/PS5 e as de Xbox One); no Linux, uma guitarra de Xbox 360 vem
+       como controle comum. Então também pelo nome, e, se nem assim, pelos
+       eixos parados (confere_tipo, logo depois). */
+    const char *nome_pad = SDL_GetGamepadName(c->gamepad);
+    c->guitarra = SDL_GetJoystickTypeForID(which) == SDL_JOYSTICK_TYPE_GUITAR ||
+                  (nome_pad && SDL_strcasestr(nome_pad, "guitar"));
+    c->tipo_conferido = c->guitarra;
     /* o mapeamento diz qual botão físico a SDL chama de a/b/x/y: é a
        resposta para "o botão de baixo é o A ou o B?" */
     char *mapa = SDL_GetGamepadMapping(c->gamepad);
-    SDL_Log("[input] controle do jogador %d: %s (tipo %s)", j + 1, SDL_GetGamepadName(c->gamepad),
-            SDL_GetGamepadStringForType(SDL_GetGamepadType(c->gamepad)));
+    SDL_Log("[input] controle do jogador %d: %s (tipo %s%s)", j + 1, SDL_GetGamepadName(c->gamepad),
+            SDL_GetGamepadStringForType(SDL_GetGamepadType(c->gamepad)), c->guitarra ? ", guitarra" : "");
     SDL_Log("[input] mapeamento SDL: %s", mapa ? mapa : "(nenhum)");
     SDL_free(mapa);
     decide_frontais(inp, j);
@@ -702,11 +749,10 @@ void Input_event(Input *inp, const SDL_Event *ev)
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
         const int j = jogador_do_pad(inp, ev->gaxis.which);
         if (j < 0) break;
-        Controle *c = &inp->ctl[j];
-        if (ev->gaxis.axis < SDL_GAMEPAD_AXIS_COUNT) c->eixo[ev->gaxis.axis] = ev->gaxis.value;
         if (ev->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER)  eixo_gatilho(inp, j, 0, ev->gaxis.value);
         if (ev->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) eixo_gatilho(inp, j, 1, ev->gaxis.value);
-        if (ev->gaxis.axis == EIXO_Y[inp->perfil[j].analogico]) alavanca_vertical(inp, j, ev->gaxis.value);
+        if (ev->gaxis.axis == EIXO_Y[inp->perfil[j].whammy[WHAMMY_CONTROLE].analogico])
+            alavanca_vertical(inp, j, ev->gaxis.value);
         analogico_mexeu(inp, j, ev->gaxis.axis, ev->gaxis.value);
         break;
     }
@@ -724,6 +770,174 @@ void Input_event(Input *inp, const SDL_Event *ev)
  * Uma vez por frame
  * ------------------------------------------------------------------------- */
 
+/* Uma guitarra que a SDL e o nome não denunciaram (a de Xbox 360 no Linux,
+ * pelo receptor sem fio): o whammy solto fica parado na ponta negativa do eixo
+ * X direito, com o analógico esquerdo no meio.
+ *  - A conferência espera meio segundo, e mais se os eixos ainda estão todos
+ *    em 0 exato: o aparelho pode não ter mandado nada ainda (o kernel guarda 0
+ *    até a primeira leitura). Depois de 5 s, decide com o que tiver.
+ *  - Só a ponta negativa vale: é a convenção que whammy_de usa sem calibrar.
+ *  - A marca que veio só dos eixos é desfeita se o eixo X direito ficar 3 s
+ *    seguidos no meio: o whammy de uma guitarra não descansa no meio, mas um
+ *    controle comum que voltou com o analógico segurado, sim. */
+static void confere_tipo(Controle *c, int j)
+{
+    if (!c->gamepad) return;
+    const Uint64 agora = SDL_GetTicks();
+    const int rx = SDL_GetGamepadAxis(c->gamepad, SDL_GAMEPAD_AXIS_RIGHTX);
+
+    if (c->guitarra_pelo_eixo) {
+        if (SDL_abs(rx) >= 8000)          c->meio_desde_ms = 0;
+        else if (!c->meio_desde_ms)       c->meio_desde_ms = agora;
+        else if (agora - c->meio_desde_ms >= 3000) {
+            c->guitarra = c->guitarra_pelo_eixo = false;
+            SDL_Log("[input] o controle do jogador %d nao era uma guitarra (o eixo X direito ficou no meio)", j + 1);
+        }
+        return;
+    }
+    if (c->tipo_conferido || agora - c->conectado_ms < 500) return;
+    const int lx = SDL_GetGamepadAxis(c->gamepad, SDL_GAMEPAD_AXIS_LEFTX);
+    const int ly = SDL_GetGamepadAxis(c->gamepad, SDL_GAMEPAD_AXIS_LEFTY);
+    if (rx == 0 && lx == 0 && ly == 0 && agora - c->conectado_ms < 5000) return;   /* nada chegou ainda */
+    c->tipo_conferido = true;
+    if (rx <= -30000 && SDL_abs(lx) < 8000 && SDL_abs(ly) < 8000) {
+        c->guitarra = c->guitarra_pelo_eixo = true;
+        SDL_Log("[input] o controle do jogador %d parece uma guitarra (o eixo X direito parado em %d)", j + 1, rx);
+    }
+}
+
+/* Quanto o whammy está apertado (0..1), pelo eixo X do analógico do whammy
+ * do tipo deste controle. Lido do estado atual (e não dos eventos): o
+ * primeiro evento de um eixo só chega quando ele mexe, e o whammy de uma
+ * guitarra parado numa ponta leria "meio apertado" até lá.
+ *  - calibrado: de solto até fundo;
+ *  - guitarra sem calibrar: a convenção delas, solto numa ponta do eixo
+ *    (-32768) e empurrado na outra;
+ *  - controle comum: parado no meio; vale qualquer lado. */
+static float whammy_de(const Perfil *p, const Controle *c)
+{
+    if (!c->gamepad) return 0.0f;
+    const Whammy *w = &p->whammy[tipo_whammy(c)];
+    const float v = (float)SDL_GetGamepadAxis(c->gamepad, EIXO_X[w->analogico]);
+    float x;
+    if (w->calibrado || c->guitarra) {
+        const float solto = w->calibrado ? (float)w->solto : -32768.0f;
+        const float fundo = w->calibrado ? (float)w->fundo : 32767.0f;
+        x = (v - solto) / (fundo - solto);
+        x = (x - WHAMMY_FOLGA) / (1.0f - WHAMMY_FOLGA);
+    } else {
+        x = SDL_fabsf(v / 32767.0f);
+        x = (x - WHAMMY_ZONA_MORTA) / (1.0f - WHAMMY_ZONA_MORTA);
+    }
+    return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+}
+
+/* ---------------------------------------------------------------------------
+ * Calibração do whammy: 2 s solto (a média de cada analógico) e 4 s
+ * empurrando até o fim (o valor mais longe do solto). O analógico que mais
+ * andou vira o do whammy (e o do star power para cima). Os dois analógicos
+ * são lidos: numa guitarra, ninguém precisa saber qual é.
+ * ------------------------------------------------------------------------- */
+void Input_calibrate_start(Input *inp, int j)
+{
+    j = jog(j);
+    if (!inp->ctl[j].gamepad) {
+        inp->calibra_resultado = CALIBROU_SEM_CONTROLE;
+        return;
+    }
+    inp->capturando        = -1;
+    inp->calibrando        = j;
+    inp->calibra_etapa     = CALIBRA_SOLTO;
+    inp->calibra_inicio_ms = SDL_GetTicks();
+    inp->calibra_soma[0]   = inp->calibra_soma[1] = 0.0;
+    inp->calibra_n         = 0;
+    SDL_Log("[input] jogador %d: calibrando o whammy", j + 1);
+}
+
+static void termina_calibracao(Input *inp, int resultado)
+{
+    inp->calibra_resultado = resultado;
+    inp->calibrando        = -1;
+    inp->calibra_etapa     = CALIBRA_NADA;
+}
+
+static void calibra_frame(Input *inp)
+{
+    const int j = inp->calibrando;
+    const Controle *c = &inp->ctl[j];
+    if (!c->gamepad) {   /* desconectou no meio */
+        termina_calibracao(inp, CALIBROU_SEM_CONTROLE);
+        return;
+    }
+    const double passou = (double)(SDL_GetTicks() - inp->calibra_inicio_ms) / 1000.0;
+    const Sint16 x[2] = { SDL_GetGamepadAxis(c->gamepad, EIXO_X[0]), SDL_GetGamepadAxis(c->gamepad, EIXO_X[1]) };
+
+    if (inp->calibra_etapa == CALIBRA_SOLTO) {
+        for (int s = 0; s < 2; s++) inp->calibra_soma[s] += x[s];
+        inp->calibra_n++;
+        if (passou < INPUT_CALIBRA_SOLTO_S) return;
+        for (int s = 0; s < 2; s++)
+            inp->calibra_fundo[s] = inp->calibra_solto[s] = (Sint16)SDL_lround(inp->calibra_soma[s] / inp->calibra_n);
+        inp->calibra_etapa     = CALIBRA_FUNDO;
+        inp->calibra_inicio_ms = SDL_GetTicks();
+        return;
+    }
+
+    for (int s = 0; s < 2; s++)
+        if (SDL_abs(x[s] - inp->calibra_solto[s]) > SDL_abs(inp->calibra_fundo[s] - inp->calibra_solto[s]))
+            inp->calibra_fundo[s] = x[s];
+    if (passou < INPUT_CALIBRA_FUNDO_S) return;
+
+    const int curso[2] = { SDL_abs(inp->calibra_fundo[0] - inp->calibra_solto[0]),
+                           SDL_abs(inp->calibra_fundo[1] - inp->calibra_solto[1]) };
+    const int s = curso[1] > curso[0] ? 1 : 0;
+    if (curso[s] < CALIBRA_MINIMO) {
+        SDL_Log("[input] jogador %d: o whammy nao mexeu (curso %d), calibracao cancelada", j + 1, curso[s]);
+        termina_calibracao(inp, CALIBROU_PARADO);
+        return;
+    }
+    Whammy *w = &inp->perfil[j].whammy[tipo_whammy(c)];   /* só o do tipo deste controle */
+    w->analogico = s;
+    w->calibrado = true;
+    w->solto     = inp->calibra_solto[s];
+    w->fundo     = inp->calibra_fundo[s];
+    inp->ctl[j].alavanca_cima = false;
+    salva(inp, j);
+    SDL_Log("[input] jogador %d: whammy %s calibrado no analogico %s, de %d (solto) a %d", j + 1,
+            c->guitarra ? "da guitarra" : "do controle", s ? "direito" : "esquerdo", w->solto, w->fundo);
+    termina_calibracao(inp, CALIBROU_OK);
+}
+
+int Input_calibration_step(const Input *inp, double *resta, float *valor)
+{
+    if (inp->calibrando < 0) return CALIBRA_NADA;
+    const double dur = inp->calibra_etapa == CALIBRA_SOLTO ? INPUT_CALIBRA_SOLTO_S : INPUT_CALIBRA_FUNDO_S;
+    const double r = dur - (double)(SDL_GetTicks() - inp->calibra_inicio_ms) / 1000.0;
+    if (resta) *resta = r > 0.0 ? r : 0.0;
+    if (valor) {   /* quanto o mais mexido dos dois analógicos anda agora, longe do solto */
+        const Controle *c = &inp->ctl[inp->calibrando];
+        float v = 0.0f;
+        for (int s = 0; s < 2 && c->gamepad; s++) {
+            /* a referência: o solto medido (ou, ainda medindo, a média até agora) */
+            const float ref = inp->calibra_etapa == CALIBRA_FUNDO ? (float)inp->calibra_solto[s]
+                            : inp->calibra_n > 0 ? (float)(inp->calibra_soma[s] / inp->calibra_n) : 0.0f;
+            /* o curso que sobra até a ponta mais longe: no fim do curso, a barra enche */
+            const float curso = ref < 0.0f ? 32767.0f - ref : ref + 32768.0f;
+            const float d = SDL_fabsf((float)SDL_GetGamepadAxis(c->gamepad, EIXO_X[s]) - ref) / curso;
+            if (d > v) v = d;
+        }
+        *valor = v > 1.0f ? 1.0f : v;
+    }
+    return inp->calibra_etapa;
+}
+
+int Input_calibration_result(Input *inp)
+{
+    const int r = inp->calibra_resultado;
+    inp->calibra_resultado = CALIBROU_NADA;
+    return r;
+}
+
 static bool pad_segurado(const Controle *c, int fisico)
 {
     if (!c->gamepad || fisico == INPUT_FISICO_NENHUM) return false;
@@ -736,6 +950,14 @@ void Input_frame(Input *inp, Botoes saida[INPUT_MAX_JOGADORES], Botoes *menu)
 {
     SDL_memset(saida, 0, sizeof(Botoes) * INPUT_MAX_JOGADORES);
     *menu = (Botoes){0};
+
+    /* calibrando o whammy: também nada para o jogo */
+    if (inp->calibrando >= 0) {
+        calibra_frame(inp);
+        SDL_zeroa(inp->bordas);
+        inp->bordas_teclado = 0;
+        return;
+    }
 
     /* esperando um botão novo: o jogo não recebe nada, para o menu não andar */
     if (inp->capturando >= 0) {
@@ -775,11 +997,9 @@ void Input_frame(Input *inp, Botoes saida[INPUT_MAX_JOGADORES], Botoes *menu)
         b->apertados   = inp->bordas[j];
         inp->bordas[j] = 0;
 
-        /* whammy: quanto o analógico está para o lado (qualquer lado), sem a
-           zona morta do centro; a tecla vale o curso inteiro */
-        float x = SDL_fabsf((float)c->eixo[EIXO_X[p->analogico]] / 32767.0f);
-        x = (x - WHAMMY_ZONA_MORTA) / (1.0f - WHAMMY_ZONA_MORTA);
-        b->whammy = x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f : x);
+        /* whammy: pelo analógico (whammy_de); a tecla ou um botão valem o curso inteiro */
+        confere_tipo(&inp->ctl[j], j);
+        b->whammy = whammy_de(p, c);
         if (b->segurados & ACAO_BIT(ACAO_WHAMMY)) b->whammy = 1.0f;
     }
 }
@@ -796,6 +1016,7 @@ bool Input_init(Input *inp)
     }
 
     inp->capturando = -1;
+    inp->calibrando = -1;
     inp->sair       = false;
     SDL_strlcpy(inp->ultimo, "-", sizeof(inp->ultimo));
 
@@ -842,8 +1063,10 @@ void Input_quit(Input *inp)
 const char *Input_pad_label(const Input *inp, int j, Acao a)
 {
     if (a < 0 || a >= ACAO_N) return "-";
-    const Perfil *p = &inp->perfil[jog(j)];
-    if (a == ACAO_WHAMMY && p->mapa[a].pad == INPUT_FISICO_NENHUM) return p->analogico ? N_("Analóg. D") : N_("Analóg. E");
+    j = jog(j);
+    const Perfil *p = &inp->perfil[j];
+    if (a == ACAO_WHAMMY && p->mapa[a].pad == INPUT_FISICO_NENHUM)   /* o analógico do whammy do controle que está aí */
+        return p->whammy[tipo_whammy(&inp->ctl[j])].analogico ? N_("Analóg. D") : N_("Analóg. E");
     return rotulo_pad(p->mapa[a].pad);
 }
 
@@ -856,7 +1079,16 @@ const char *Input_key_label(const Input *inp, int j, Acao a)
 
 const char *Input_stick_label(const Input *inp, int j)
 {
-    return inp->perfil[jog(j)].analogico ? N_("Direito") : N_("Esquerdo");
+    j = jog(j);
+    return inp->perfil[j].whammy[tipo_whammy(&inp->ctl[j])].analogico ? N_("Direito") : N_("Esquerdo");
+}
+
+const char *Input_whammy_label(const Input *inp, int j)
+{
+    j = jog(j);
+    const int t = tipo_whammy(&inp->ctl[j]);
+    if (inp->perfil[j].whammy[t].calibrado) return N_("calibrado");
+    return t == WHAMMY_GUITARRA ? N_("guitarra") : N_("analógico");
 }
 
 const char *Input_layout_label(const Input *inp, int j)

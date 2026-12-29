@@ -28,8 +28,10 @@ static const ItemMenu ITENS_CONFIG[] = {
     { N_("Ajuste de tempo"),     ID_AJUSTE,     ITEM_VALOR, false },
     { N_("Modo canhoto"),        ID_CANHOTO,    ITEM_OPCAO, false },
     { N_("Mostrar FPS"),         ID_FPS,        ITEM_OPCAO, false },
+    { N_("VSync"),               ID_VSYNC,      ITEM_OPCAO, false },
     { N_("Volume"),              ID_VOLUME,     ITEM_VALOR, false },
     { N_("Som de erro"),         ID_SOM_ERRO,   ITEM_OPCAO, false },
+    { N_("Silenciar ao errar"),  ID_SILENCIAR,  ITEM_OPCAO, false },
     { N_("Idioma"),              ID_IDIOMA,     ITEM_VALOR, false },
     { N_("Teste de áudio"),      ID_AUDIO_TESTE, ITEM_BOTAO, false },
     { N_("Voltar"),              ID_VOLTAR,     ITEM_BOTAO, false },
@@ -49,6 +51,7 @@ static const ItemMenu ITENS_CONTROLES[] = {
     { N_("Pausa"),           ID_MAPEAR + ACAO_PAUSA,         ITEM_BOTAO, false },
     { N_("Analógico"),       ID_ANALOGICO,                   ITEM_OPCAO, false },
     { N_("Botões frontais"), ID_FRONTAIS,                    ITEM_OPCAO, false },
+    { N_("Calibrar whammy"), ID_CALIBRAR,                    ITEM_BOTAO, false },
     { N_("Restaurar padrão"), ID_RESTAURAR,                  ITEM_BOTAO, false },
     { N_("Voltar"),          ID_VOLTAR,                      ITEM_BOTAO, false },
 };
@@ -149,8 +152,10 @@ void Menu_valor(const Game *g, int id, char *buf, size_t n)
     case ID_AJUSTE:     snprintf(buf, n, "%+d ms", o->ajuste_ms); break;
     case ID_ORGANIZAR:  snprintf(buf, n, "%s", T(Biblioteca_nome_organizar(o->organizar))); break;
     case ID_FPS:        snprintf(buf, n, "%s", T(o->mostrar_fps ? "Sim" : "Não")); break;
+    case ID_VSYNC:      snprintf(buf, n, "%s", T(o->vsync ? "Sim" : "Não")); break;
     case ID_VOLUME:     snprintf(buf, n, "%d%%", o->volume);              break;
     case ID_SOM_ERRO:   snprintf(buf, n, "%s", T(o->som_erro ? "Sim" : "Não")); break;
+    case ID_SILENCIAR:  snprintf(buf, n, "%s", T(o->silenciar ? "Sim" : "Não")); break;
     case ID_JOGADOR: {   /* "J2 Ana", ou "J2" para o convidado */
         const char *nome = Game_player_name(g, g->controles_jogador);
         if (nome) snprintf(buf, n, "J%d %s", g->controles_jogador + 1, nome);

@@ -59,12 +59,14 @@ void Game_init(Game *g)
     g->opcoes.velocidade  = 5;
     g->opcoes.canhoto     = false;
     g->opcoes.mostrar_fps = true;
+    g->opcoes.vsync       = true;
     g->opcoes.volume      = 80;
     g->opcoes.organizar   = ORGANIZAR_PASTAS;
     g->opcoes.penalidade  = true;
     g->opcoes.mostrar_julgamento = false;
     g->opcoes.ajuste_ms   = 0;
     g->opcoes.som_erro    = false;
+    g->opcoes.silenciar   = true;
     g->pratica.ritmo      = GAME_RITMO_MAX;
     snprintf(g->opcoes.idioma, sizeof(g->opcoes.idioma), "%s", "pt");
     Game_add_language(g, "pt", "Português");   /* o embutido: os textos do código */
@@ -215,6 +217,55 @@ double Game_ritmo(const Game *g)
     return Game_praticando(g) ? g->pratica.ritmo / 100.0 : 1.0;
 }
 
+/* ---------------------------------------------------------------------------
+ * O erro, no som: a faixa do instrumento silencia e o som de guitarra
+ * desafinada toca, do erro até o próximo acerto. O som para também depois de
+ * GAME_ERRO_SOM_SEGURA sem erro novo: numa pausa da música, sem notas para
+ * errar nem acertar, ele não fica tocando sozinho (a faixa continua em
+ * silêncio até o acerto).
+ * ------------------------------------------------------------------------- */
+static bool em_jogo(const Game *g)
+{
+    return g->tela == TELA_JOGO && !g->pausado && !g->terminou;
+}
+
+bool Game_instrumento_mudo(const Game *g, int k)
+{
+    if (k < 0 || k >= GAME_MAX_JOGADORES || !g->opcoes.silenciar || !em_jogo(g)) return false;
+    return g->jog[k].ativo && g->jog[k].errando;
+}
+
+double Game_densidade(const Game *g, int k)
+{
+    const Chart *c = &g->jog[k].chart;
+    int lo = 0, hi = c->n;   /* a primeira nota da janela (as notas estão em ordem de tempo) */
+    while (lo < hi) {
+        const int meio = (lo + hi) / 2;
+        if (c->notas[meio].t < g->t - 1.0) lo = meio + 1;
+        else                               hi = meio;
+    }
+    int n = 0;
+    for (int i = lo; i < c->n && c->notas[i].t <= g->t + 1.0; i++) n++;
+    return n / 2.0;
+}
+
+int Game_som_de_erro(const Game *g, Instrumento *instrumento)
+{
+    int som = ERRO_SOM_NADA;
+    if (!g->opcoes.som_erro || !em_jogo(g)) return som;
+    for (int k = 0; k < GAME_MAX_JOGADORES; k++) {
+        const Jogador *j = &g->jog[k];
+        const double desde = g->t - j->erro_t;
+        /* quem perdeu o controle (no multijogador a música segue) só deixa as
+           notas passarem: não é erro dele, e não pode prender o barulho */
+        if (!j->ativo || !Game_present(g, k) || !j->errando || desde < 0.0 || desde > GAME_ERRO_SOM_SEGURA) continue;
+        const int este = j->erro_frenetico ? ERRO_SOM_FRENETICO : ERRO_SOM_NORMAL;
+        if (som == ERRO_SOM_NADA && instrumento) *instrumento = j->instrumento;   /* o primeiro que erra dá o tom */
+        if (este > som) som = este;
+    }
+    return som;
+}
+
 /* o delay do song.ini da música escolhida (s) */
 static double atraso_musica(const Game *g)
 {
@@ -272,6 +323,11 @@ static void avisa(Game *g, const char *texto)
     g->aviso_ate = g->t_total + AVISO_DURACAO;
 }
 
+void Game_aviso(Game *g, const char *texto)
+{
+    avisa(g, texto);
+}
+
 /* o placar e a pista do jogador do zero (o chart e as escolhas ficam) */
 static void zera_jogador(Jogador *j)
 {
@@ -286,7 +342,6 @@ static void zera_jogador(Jogador *j)
     j->combo = j->maior_combo = j->acertos = j->erros = j->toques_errados = 0;
     j->sp_medidor       = 0.0f;
     j->sp_ativo         = false;
-    j->sp_frase_falhou  = false;
     for (int f = 0; f < 5; f++) j->acerto_t[f] = -1.0e9;   /* "nunca": sem animação no início */
     j->ultimo_julgamento_t = -1.0e9;
     j->ultimo_erro_tempo   = 0.0;
@@ -298,6 +353,9 @@ static void zera_jogador(Jogador *j)
     j->palhetada_t      = -1.0;
     j->hopo_t           = -1.0e9;
     j->trastes_antes    = 0;
+    j->errando          = false;
+    j->erro_t           = -1.0e9;
+    j->erro_frenetico   = false;
 }
 
 /* O chart de cada jogador ativo, da música inteira, a partir do arquivo.
@@ -373,6 +431,8 @@ static void salta(Game *g, double t)
         j->palhetada_t      = -1.0;
         for (int f = 0; f < 5; f++) j->acerto_t[f] = -1.0e9;   /* sem repetir explosões e "Perfeito" */
         j->ultimo_julgamento_t = -1.0e9;
+        j->errando = false;   /* a volta toca com o instrumento: o erro vale de novo só no próximo */
+        j->erro_frenetico = false;   /* o próximo frame conta as notas do lugar novo */
         avanca_visiveis(g, j);
     }
 }
@@ -380,13 +440,17 @@ static void salta(Game *g, double t)
 /* Sai da pausa: a música volta GAME_REVOLTA segundos (sem passar do começo),
    para o jogador se situar. Até chegar de novo onde parou, ele toca junto
    sem que nada conte contra: errar fora de nota não pune, e os sustains e o
-   star power ficam como estavam. */
+   star power ficam como estavam.
+   O ponto onde ele parou (livre_ate) fica marcado até a música passar dele:
+   pausar de novo no meio da volta retoma do mesmo lugar da primeira vez, em
+   vez de voltar mais 2 s a cada pausa. */
 static void retoma(Game *g)
 {
     g->pausado    = false;
     g->escolhendo = false;
     if (g->t > g->livre_ate) g->livre_ate = g->t;
-    double t = g->t - GAME_REVOLTA * Game_ritmo(g);
+    double t = g->livre_ate - GAME_REVOLTA * Game_ritmo(g);
+    if (t > g->t) t = g->t;   /* nunca para a frente */
     if (t < g->inicio) t = g->inicio;
     salta(g, t);
 }
@@ -531,11 +595,13 @@ static void ajusta(Game *g, int id, int passo)
         g->pedido = PEDIDO_SALVAR_OPCOES;
         break;
     case ID_FPS:        o->mostrar_fps = !o->mostrar_fps; break;
+    case ID_VSYNC:      o->vsync       = !o->vsync;       break;
     case ID_VOLUME:     o->volume = limita(o->volume + 10 * passo, 0, 100); break;
     case ID_SOM_ERRO:
         o->som_erro = !o->som_erro;
         if (o->som_erro) g->pedido = PEDIDO_TOCAR_SOM_ERRO;   /* para saber como ele soa */
         break;
+    case ID_SILENCIAR:  o->silenciar = !o->silenciar; break;
     case ID_TRECHO_A: {   /* Esq/Dir andam pelas seções; um começo depois do fim leva o fim junto */
         Pratica *pr = &g->pratica;
         int a = pr->a >= 0 ? pr->a + passo : secao_de(g, pr->ta) + (passo > 0 ? 1 : 0);
@@ -806,6 +872,15 @@ void Game_audio_ready(Game *g, bool ok, double duracao)
     Game_vai_para(g, TELA_JOGO);
 }
 
+/* A carga recusou a música (não cabe na memória): a partida não começa, e o
+   jogador volta para onde escolhe (a prática ou a preparação). */
+void Game_audio_refused(Game *g, const char *motivo)
+{
+    if (g->tela != TELA_CARREGANDO) return;
+    avisa(g, motivo);
+    Game_vai_para(g, Game_praticando(g) ? TELA_PRATICA : TELA_PREPARAR);
+}
+
 static void executa(Game *g, const ItemMenu *item)
 {
     /* as faixas de ids, da maior para a menor (game.h) */
@@ -849,6 +924,7 @@ static void executa(Game *g, const ItemMenu *item)
         g->controles_volta = TELA_CONFIG;
         Game_vai_para(g, TELA_CONTROLES);
         break;
+    case ID_CALIBRAR:       g->pedido = PEDIDO_CALIBRAR_WHAMMY; break;
     case ID_AUDIO_TESTE:    Game_vai_para(g, TELA_AUDIO);         break;
     case ID_AUDIO_CARREGAR: g->pedido = PEDIDO_AUDIO_CARREGAR; break;
     case ID_AUDIO_TOCAR:    g->pedido = PEDIDO_AUDIO_TOCAR;    break;
@@ -1042,6 +1118,10 @@ static void atualiza_jogo(Game *g, const Botoes *b, int n, const Botoes *u, cons
         if (!j->ativo) continue;
         const Botoes *bk = k < n ? &b[k] : &NADA;
         j->whammy = bk->whammy;
+        /* primeiro as notas que já passaram: assim uma nota perdida é perdida
+           antes de a seguinte ser julgada (a frase de star power dela não pode
+           ser premiada no mesmo frame em que ela passa) */
+        Judge_varre_erros(g, j);
         if (g->guitarra[k]) Judge_guitarra(g, j, bk->apertados, bk->segurados);
         else                Judge_toques(g, j, bk->apertados, bk->segurados);
         if (!livre) Judge_sustains(g, j, bk->segurados, passo);
@@ -1049,6 +1129,24 @@ static void atualiza_jogo(Game *g, const Botoes *b, int n, const Botoes *u, cons
         if (!livre) star_power(g, j, bk, dt * Game_ritmo(g));
         avanca_visiveis(g, j);
         if (j->proxima < j->chart.n) acabou = false;
+    }
+
+    /* os erros e acertos deste frame, na ordem: errando liga no erro e desliga no acerto */
+    for (int i = 0; i < g->n_eventos; i++) {
+        const EventoJogo *e = &g->eventos[i];
+        Jogador *j = &g->jog[e->jogador];
+        if (e->tipo == EV_ACERTO) j->errando = false;
+        if (e->tipo == EV_ERRO || e->tipo == EV_TOQUE_ERRADO) {
+            j->errando = true;
+            j->erro_t  = g->t;
+        }
+    }
+    /* trecho frenético ou não (para o som de erro), com folga entre entrar e sair */
+    for (int k = 0; k < GAME_MAX_JOGADORES; k++) {
+        Jogador *j = &g->jog[k];
+        if (!j->ativo) continue;
+        const double d = Game_densidade(g, k);
+        j->erro_frenetico = d >= GAME_ERRO_FRENETICO || (j->erro_frenetico && d >= GAME_ERRO_CALMO);
     }
 
     /* a prática não acaba: no fim do trecho (e das notas dele), volta para o começo */

@@ -11,7 +11,7 @@ Windows. O jogo lê as músicas (charts) que a comunidade do Clone Hero já
 produziu.
 
 **Estado:** jogável, versão 0.1. Testado no PC (Linux e Windows, teclado,
-controles e guitarra USB); as versões anteriores foram testadas no R36S.
+controles e guitarra USB), no R36S (dArkOS) e no Y7 (EmuELEC, Amlogic).
 
 - Charts `.chart` e `.mid`, com áudio em Opus, Ogg Vorbis, MP3 ou WAV (as
   faixas separadas de cada instrumento são misturadas).
@@ -24,7 +24,9 @@ controles e guitarra USB); as versões anteriores foram testadas no R36S.
 - Contas de jogador: os controles, as teclas e o modo ficam salvos na conta.
 - Os menus funcionam inteiros pela guitarra (palhetada e trastes).
 - Modo prática: um trecho da música (pelas seções do chart, ou marcado na
-  hora) em loop, de 50% a 100% da velocidade.
+  hora) em loop, de 50% a 100% da velocidade, no mesmo tom.
+- Calibração do whammy das guitarras; opção de VSync e FPS com o frame mais
+  lento de cada segundo, para ver onde o aparelho engasga.
 - Ao despausar, a música volta 2 segundos, com uma contagem, e as notas já
   tocadas aparecem apagadas para tocar junto.
 - Organização da lista por pastas, título ou artista; ajuste de tempo;
@@ -76,7 +78,10 @@ instaladas, ou de `-DCMAKE_PREFIX_PATH=<pasta da SDL3>`):
 ```
 
 Os pacotes de distribuição são compilados em containers Docker (Debian 12),
-que compilam a SDL3 e as bibliotecas de áudio a partir de `third_party/src/`:
+que compilam a SDL3 e as bibliotecas de áudio a partir de `third_party/src/`.
+A SDL3 do console recebe um patch: o backend de vídeo `mali`, para aparelhos
+sem `/dev/dri` que só têm o driver Mali no framebuffer, como o EmuELEC dos
+Amlogic (veja [third_party/patches/sdl3/](third_party/patches/sdl3/README.md)).
 
 ```bash
 ./tools/docker_build.sh aarch64     # o binário do console (arm64, emulado pelo qemu-user-static)
@@ -98,6 +103,7 @@ tools/          scripts de build e empacotamento
 docker/         ambientes de build (Debian 12: console e Windows)
 packaging/      script de launch e metadados do PortMaster; recursos do Windows
 third_party/    código-fonte das dependências (SDL3, Xiph, dr_mp3, stb_truetype)
+                e os patches da SDL3 (third_party/patches/sdl3/: o backend "mali")
 ```
 
 ## Licença e créditos
@@ -107,8 +113,8 @@ v3.0** ([LICENSE](LICENSE)): qualquer um pode usar, estudar, modificar e
 redistribuir, desde que as versões modificadas que forem distribuídas também
 fiquem livres, com o código aberto e a mesma licença.
 
-A fonte e as imagens de fundo não são do projeto e seguem as licenças dos
-seus autores:
+A fonte, as imagens de fundo e os sons de erro não são do projeto e seguem
+as licenças dos seus autores:
 
 - **Fonte:** "Terminal 16 Unicode", de artdzyk, baixada do
   [dafont](https://www.dafont.com/pt/terminal-16-unicode.font) ("100% Grátis").
@@ -124,6 +130,15 @@ seus autores:
   - `vaporwave_guitar3.png`: foto de ANTONI SHKRABA production, no
     [Pexels](https://www.pexels.com/pt-br/foto/bateria-percussao-tambores-instrumento-de-percussao-8041089/)
     ([Licença Pexels](https://www.pexels.com/license/)).
+- **Sons de erro:** do pacote
+  ["Weird guitar string one-shots"](https://freesound.org/people/eliw777/packs/24606/),
+  de eliw777, no Freesound, sob a
+  [Atribuição 4.0 (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/deed.pt-br),
+  usados sem alteração: `weird_guitar_9.wav` ([433767](https://freesound.org/s/433767/)),
+  `weird_guitar_10.wav` ([433756](https://freesound.org/s/433756/)),
+  `weird_guitar_11.wav` ([433755](https://freesound.org/s/433755/)) e
+  `weird_guitar_13.wav` ([433761](https://freesound.org/s/433761/)). Detalhes em
+  [assets/sounds/CREDITOS.txt](assets/sounds/CREDITOS.txt).
 
 As bibliotecas usadas, cada uma com a sua licença (todas compatíveis com a
 GPL-3.0):

@@ -210,6 +210,26 @@ Começo do trecho marcado = Inicio del tramo marcado
 O fim precisa vir depois do começo = El fin debe venir después del inicio
 Trecho marcado: repetindo = Tramo marcado: repitiendo
 %s a %s: %d nota(s) de %s %s = %s a %s: %d nota(s) de %s %s
-a velocidade menor deixa o som mais grave = menos velocidad también baja el tono
 PRÁTICA %d%%  %s → %s  volta %d (última: %d%%) = PRÁCTICA %d%%  %s → %s  vuelta %d (última: %d%%)
 PRÁTICA %d%%  %s → %s  volta %d = PRÁCTICA %d%%  %s → %s  vuelta %d
+
+# desempenho, memória, whammy
+VSync = VSync
+Este aparelho não deixa desligar o VSync = Este equipo no permite desactivar el VSync
+Música longa demais para a memória livre = Canción demasiado larga para la memoria libre
+Calibrar whammy = Calibrar whammy
+calibrado = calibrado
+analógico = analógico
+Whammy calibrado = Whammy calibrado
+O whammy não mexeu: nada mudou = El whammy no se movió: nada cambió
+Calibrar o whammy precisa de um controle = Calibrar el whammy necesita un control
+Jogador %d: calibrando o whammy = Jugador %d: calibrando el whammy
+Solte o whammy = Suelta el whammy
+Empurre até o fim = Empújalo hasta el fondo
+não mexa nele por um instante = no lo toques por un momento
+todo o curso do whammy, e solte = todo el recorrido del whammy, y suéltalo
+guitarra = guitarra
+
+# som de erro e silêncio do instrumento
+Silenciar ao errar = Silenciar al fallar
+Pouca memória: o instrumento não vai silenciar = Poca memoria: el instrumento no se silenciará

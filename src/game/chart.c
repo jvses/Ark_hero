@@ -129,6 +129,7 @@ void Chart_reset(Chart *c)
         c->notas[i].estado    = NOTA_PENDENTE;
         c->notas[i].segurando = false;
         c->notas[i].solto     = -1.0;
+        c->notas[i].flags    &= (uint8_t)~NOTA_SP_PERDIDA;
     }
 }
 

@@ -210,6 +210,26 @@ Começo do trecho marcado = Section start marked
 O fim precisa vir depois do começo = The end must come after the start
 Trecho marcado: repetindo = Section marked: looping
 %s a %s: %d nota(s) de %s %s = %s to %s: %d note(s) of %s %s
-a velocidade menor deixa o som mais grave = a slower speed also lowers the pitch
 PRÁTICA %d%%  %s → %s  volta %d (última: %d%%) = PRACTICE %d%%  %s → %s  loop %d (last: %d%%)
 PRÁTICA %d%%  %s → %s  volta %d = PRACTICE %d%%  %s → %s  loop %d
+
+# desempenho, memória, whammy
+VSync = VSync
+Este aparelho não deixa desligar o VSync = This device can't turn VSync off
+Música longa demais para a memória livre = Song too long for the free memory
+Calibrar whammy = Calibrate whammy
+calibrado = calibrated
+analógico = analog
+Whammy calibrado = Whammy calibrated
+O whammy não mexeu: nada mudou = The whammy didn't move: nothing changed
+Calibrar o whammy precisa de um controle = Calibrating the whammy needs a controller
+Jogador %d: calibrando o whammy = Player %d: calibrating the whammy
+Solte o whammy = Let go of the whammy
+Empurre até o fim = Push it all the way
+não mexa nele por um instante = don't touch it for a moment
+todo o curso do whammy, e solte = the whole whammy travel, then let go
+guitarra = guitar
+
+# som de erro e silêncio do instrumento
+Silenciar ao errar = Mute on miss
+Pouca memória: o instrumento não vai silenciar = Low memory: the instrument won't be muted

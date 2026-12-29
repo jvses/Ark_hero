@@ -134,7 +134,7 @@ static void teste_aviso_some(void)
     aperta(&g, ACAO_BAIXO);                   /* Configurações */
     aperta(&g, ACAO_CONFIRMA);
     aperta(&g, ACAO_CONFIRMA);                /* Controles */
-    for (int i = 0; i < 13; i++) aperta(&g, ACAO_BAIXO);   /* até "Restaurar padrão" */
+    while (Menu_da_tela(TELA_CONTROLES)->itens[Game_menu_sel(&g)].id != ID_RESTAURAR) aperta(&g, ACAO_BAIXO);
     aperta(&g, ACAO_CONFIRMA);
     CONFERE(g.tela == TELA_CONTROLES && g.pedido == PEDIDO_RESTAURAR_CONTROLES);
     CONFERE(g.aviso != NULL);
@@ -206,6 +206,21 @@ static void teste_modo_de_escolha(void)
     CONFERE(strcmp(g.opcoes.idioma, "en") == 0 && g.pedido == PEDIDO_TROCAR_IDIOMA);
     aperta(&g, ACAO_VOLTA);                   /* ...e Voltar traz o de antes */
     CONFERE(strcmp(g.opcoes.idioma, "pt") == 0 && g.pedido == PEDIDO_TROCAR_IDIOMA);
+    Game_quit(&g);
+}
+
+/* Controles > Calibrar whammy: o jogo só pede; quem calibra é o input */
+static void teste_pedido_de_calibrar(void)
+{
+    Game g;
+    Game_init(&g);
+    aperta(&g, ACAO_BAIXO);
+    aperta(&g, ACAO_BAIXO);
+    aperta(&g, ACAO_CONFIRMA);                /* Configurações */
+    aperta(&g, ACAO_CONFIRMA);                /* Controles */
+    while (Menu_da_tela(TELA_CONTROLES)->itens[Game_menu_sel(&g)].id != ID_CALIBRAR) aperta(&g, ACAO_BAIXO);
+    aperta(&g, ACAO_CONFIRMA);
+    CONFERE(g.tela == TELA_CONTROLES && g.pedido == PEDIDO_CALIBRAR_WHAMMY);
     Game_quit(&g);
 }
 
@@ -389,8 +404,191 @@ static void teste_frase_com_erro_nao_conta(void)
     partida(&g, notas, 2);
     ate(&g, 1.3, 0);                          /* deixa a primeira passar */
     ate(&g, 1.5, 0);
+    CONFERE(g.jog[0].chart.notas[1].flags & NOTA_SP_PERDIDA);   /* o resto da frase perde a cor de star power */
     frame(&g, 0, VERMELHO);                   /* acerta a última */
     CONFERE(g.jog[0].sp_medidor == 0.0f);
+    Game_play(&g);                            /* recomeçar devolve as frases */
+    CONFERE(!(g.jog[0].chart.notas[1].flags & NOTA_SP_PERDIDA) && (g.jog[0].chart.notas[1].flags & NOTA_STAR));
+    Game_quit(&g);
+}
+
+/* sustain estendido de star power: errar outra nota da frase, por cima dele,
+   apaga a frase inteira, inclusive o sustain segurado (o whammy nele não enche) */
+static void teste_frase_perdida_com_sustain(void)
+{
+    const Nota notas[] = { { .t = 1.0, .mascara = 1, .duracao = 2.0, .flags = NOTA_STAR },
+                           { .t = 2.0, .mascara = 2, .flags = NOTA_STAR } };
+    Game g;
+    partida(&g, notas, 2);
+    ate(&g, 1.0, 0);
+    frame(&g, 0, VERDE);                      /* acerta o sustain */
+    ate(&g, 2.3, VERDE);                      /* segura o verde e deixa o vermelho passar */
+    CONFERE(g.jog[0].erros == 1 && g.jog[0].chart.notas[0].segurando);
+    CONFERE((g.jog[0].chart.notas[0].flags & NOTA_SP_PERDIDA) && (g.jog[0].chart.notas[1].flags & NOTA_SP_PERDIDA));
+    const Botoes b = { .segurados = VERDE, .whammy = 1.0f };
+    while (g.t < 2.9) { Game_update(&g, &b, 1, NULL, DT); Score_apply_events(&g); }
+    CONFERE(g.jog[0].sp_medidor == 0.0f);    /* o whammy na frase perdida não enche */
+    Game_quit(&g);
+}
+
+/* Modo controle: a última nota de uma frase acertada antes de uma anterior
+   passar. A frase é premiada, e o erro atrasado não estraga a próxima. */
+static void teste_erro_atrasado_na_frase(void)
+{
+    Nota notas[] = { { .t = 1.00, .mascara = 1, .flags = NOTA_STAR, .frase = 1 },
+                     { .t = 1.06, .mascara = 2, .flags = NOTA_STAR, .frase = 1 },
+                     { .t = 3.00, .mascara = 1, .flags = NOTA_STAR, .frase = 2 },
+                     { .t = 3.50, .mascara = 2, .flags = NOTA_STAR, .frase = 2 } };
+    Game g;
+    partida(&g, notas, 4);
+    ate(&g, 1.06, 0);
+    frame(&g, 0, VERMELHO);                   /* só o vermelho: a última da frase 1, com a verde ainda na janela */
+    CONFERE(fabs(g.jog[0].sp_medidor - GAME_SP_FRASE) < 1e-6);
+    ate(&g, 1.3, 0);                          /* a verde passa */
+    CONFERE(g.jog[0].erros == 1 && !(g.jog[0].chart.notas[2].flags & NOTA_SP_PERDIDA));
+    ate(&g, 3.0, 0);
+    frame(&g, 0, VERDE);
+    ate(&g, 3.5, 0);
+    frame(&g, 0, VERMELHO);
+    CONFERE(fabs(g.jog[0].sp_medidor - 2 * GAME_SP_FRASE) < 1e-6);   /* a frase 2 vale */
+    Game_quit(&g);
+}
+
+/* Modo guitarra: a palhetada espera os trastes, a nota passa sem ser tocada e,
+   no mesmo frame, a seguinte da frase é acertada. A nota que passou é perdida
+   antes (a varredura vem primeiro), então a frase não vale. */
+static void teste_frase_perdida_no_mesmo_frame(void)
+{
+    const Nota notas[] = { { .t = 1.00, .mascara = 1, .flags = NOTA_STAR, .frase = 1 },
+                           { .t = 1.15, .mascara = 2, .flags = NOTA_STAR, .frase = 1 } };
+    Game g;
+    partida(&g, notas, 2);
+    g.guitarra[0] = true;
+    ate(&g, 1.067, VERMELHO);
+    frame(&g, VERMELHO, ACAO_BIT(ACAO_PALHETA_BAIXO));   /* trastes errados para a verde: a palhetada espera */
+    ate(&g, 1.2, VERMELHO);                   /* a verde passa; a vermelha entra na janela com a palhetada esperando */
+    CONFERE(g.jog[0].erros == 1);
+    CONFERE(g.jog[0].sp_medidor == 0.0f && (g.jog[0].chart.notas[1].flags & NOTA_SP_PERDIDA));
+    Game_quit(&g);
+}
+
+/* O erro no som: errando liga no erro e desliga no acerto; a faixa fica muda
+   (com a opção); o som de erro toca até 1,5 s depois do último erro, não na
+   pausa nem na volta dela; e é o frenético num trecho denso. */
+static void teste_erro_no_som(void)
+{
+    Nota notas[40];
+    int n = 0;
+    notas[n++] = (Nota){ .t = 1.0, .mascara = 1 };
+    notas[n++] = (Nota){ .t = 2.0, .mascara = 2 };
+    for (int i = 0; i < 30; i++) notas[n++] = (Nota){ .t = 6.0 + 0.1 * i, .mascara = (uint8_t)(1u << (i % 3)) };   /* 10 por segundo */
+    Game g;
+    partida(&g, notas, n);
+    g.opcoes.som_erro = true;
+    Instrumento instr;
+    CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_NADA && !Game_instrumento_mudo(&g, 0));
+
+    ate(&g, 1.2, 0);                          /* a primeira passa */
+    CONFERE(g.jog[0].errando && Game_instrumento_mudo(&g, 0));
+    CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_NORMAL && instr == INSTR_GUITARRA);
+    g.opcoes.silenciar = false;
+    CONFERE(!Game_instrumento_mudo(&g, 0));   /* sem a opção, o instrumento toca */
+    g.opcoes.silenciar = true;
+    aperta(&g, ACAO_PAUSA);
+    CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_NADA && !Game_instrumento_mudo(&g, 0));   /* na pausa, nada */
+    aperta(&g, ACAO_PAUSA);                   /* volta 2 s: a volta toca com o instrumento */
+    CONFERE(!g.jog[0].errando && Game_som_de_erro(&g, &instr) == ERRO_SOM_NADA);
+    ate(&g, 2.0, 0);
+    frame(&g, 0, VERMELHO);                   /* acerto */
+    CONFERE(!g.jog[0].errando);
+    ate(&g, 2.3, 0);
+    frame(&g, 0, AMARELO);                    /* toque sem nota (penalidade): erro também */
+    CONFERE(g.jog[0].errando && Game_som_de_erro(&g, &instr) == ERRO_SOM_NORMAL);
+    ate(&g, 2.3 + GAME_ERRO_SOM_SEGURA + 0.1, 0);
+    CONFERE(g.jog[0].errando && Game_instrumento_mudo(&g, 0));          /* ainda mudo até acertar... */
+    CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_NADA);             /* ...mas o som parou */
+
+    ate(&g, 6.6, 0);                          /* trecho de 10 notas por segundo, todas passando */
+    CONFERE(Game_densidade(&g, 0) >= GAME_ERRO_FRENETICO);
+    CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_FRENETICO);
+    {   /* o controle caiu (no multijogador a música segue): as notas dele passam, mas sem barulho */
+        bool conectado[GAME_MAX_JOGADORES] = { false }, guitarra[GAME_MAX_JOGADORES] = { false };
+        int  teclas[GAME_MAX_JOGADORES] = { 0 };
+        g.jog[0].no_teclado = false;
+        Game_set_devices(&g, conectado, teclas, guitarra);
+        CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_NADA);
+        conectado[0] = true;
+        Game_set_devices(&g, conectado, teclas, guitarra);
+        CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_FRENETICO);    /* voltou, ainda errando */
+    }
+    g.opcoes.som_erro = false;
+    CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_NADA);             /* sem a opção, sem som */
+    Game_quit(&g);
+}
+
+/* perto de 8 notas por segundo, a contagem das notas em volta oscila a cada
+   nota: o som de erro não pode trocar de normal para frenético a cada uma */
+static void teste_erro_frenetico_com_folga(void)
+{
+    static Nota notas[200];
+    int n = 0;
+    for (int i = 0; i < 40; i++) notas[n++] = (Nota){ .t = 1.0 + i / 10.0, .mascara = 1 };   /* 10/s: 1 a 5 s */
+    for (int i = 0; i < 39; i++) notas[n++] = (Nota){ .t = 5.0 + i / 7.8, .mascara = 2 };    /* 7,8/s: 5 a 10 s */
+    for (int i = 0; i < 20; i++) notas[n++] = (Nota){ .t = 10.0 + i / 4.0, .mascara = 4 };   /* 4/s: 10 a 15 s */
+    Game g;
+    partida(&g, notas, n);
+    g.opcoes.som_erro = true;
+    Instrumento instr;
+    ate(&g, 3.0, 0);                           /* tudo passando */
+    CONFERE(Game_som_de_erro(&g, &instr) == ERRO_SOM_FRENETICO);
+    int trocas = 0, antes = Game_som_de_erro(&g, &instr);
+    bool sempre_frenetico = true;
+    while (g.t < 8.8) {                        /* do 10/s para o 7,8/s (a janela de 2 s toda nele): fica frenético */
+        frame(&g, 0, 0);
+        const int agora = Game_som_de_erro(&g, &instr);
+        if (agora != antes) trocas++;
+        if (agora != ERRO_SOM_FRENETICO) sempre_frenetico = false;
+        antes = agora;
+    }
+    CONFERE(trocas == 0 && sempre_frenetico);
+    while (g.t < 13.0) {                       /* no 4/s: volta ao normal, uma vez só */
+        frame(&g, 0, 0);
+        const int agora = Game_som_de_erro(&g, &instr);
+        if (agora != antes) trocas++;
+        antes = agora;
+    }
+    CONFERE(trocas == 1 && antes == ERRO_SOM_NORMAL);
+    Game_quit(&g);
+
+    /* 7,8/s do começo ao fim: a contagem anda entre 15 e 16 notas (7,5 e 8/s);
+       sem a folga, trocaria duas vezes por nota. Com ela, no máximo uma vez */
+    n = 0;
+    for (int i = 0; i < 60; i++) notas[n++] = (Nota){ .t = 1.0 + i / 7.8, .mascara = 1 };
+    partida(&g, notas, n);
+    g.opcoes.som_erro = true;
+    ate(&g, 2.5, 0);
+    trocas = 0; antes = Game_som_de_erro(&g, &instr);
+    while (g.t < 7.5) {
+        frame(&g, 0, 0);
+        const int agora = Game_som_de_erro(&g, &instr);
+        if (agora != antes) trocas++;
+        antes = agora;
+    }
+    CONFERE(trocas <= 1 && antes == ERRO_SOM_FRENETICO);
+    Game_quit(&g);
+
+    /* 7,3/s: nunca chega a 8, normal o tempo todo */
+    n = 0;
+    for (int i = 0; i < 60; i++) notas[n++] = (Nota){ .t = 1.0 + i / 7.3, .mascara = 1 };
+    partida(&g, notas, n);
+    g.opcoes.som_erro = true;
+    bool sempre_normal = true;
+    ate(&g, 1.2, 0);
+    while (g.t < 7.5) {
+        frame(&g, 0, 0);
+        if (Game_som_de_erro(&g, &instr) != ERRO_SOM_NORMAL) sempre_normal = false;
+    }
+    CONFERE(sempre_normal);
     Game_quit(&g);
 }
 
@@ -490,6 +688,19 @@ static void teste_despausar_volta(void)
     CONFERE(g.jog[0].chart.notas[1].segurando && g.jog[0].pontos > pontos);
     frame(&g, VERMELHO, AMARELO);             /* agora sim, sem nota pune */
     CONFERE(g.jog[0].combo == 0 && g.jog[0].toques_errados == 1);
+
+    /* pausar de novo no meio da volta: retoma do mesmo ponto, não 2 s antes */
+    ate(&g, 4.5, 0);
+    aperta(&g, ACAO_PAUSA);
+    const double parou2 = g.t;
+    aperta(&g, ACAO_PAUSA);
+    CONFERE(perto(g.livre_ate, parou2) && perto(g.t, parou2 - GAME_REVOLTA));
+    ate(&g, parou2 - 1.0, 0);
+    aperta(&g, ACAO_PAUSA);
+    aperta(&g, ACAO_PAUSA);                   /* de novo, antes de chegar: o mesmo ponto */
+    CONFERE(perto(g.livre_ate, parou2) && perto(g.t, parou2 - GAME_REVOLTA));
+    for (int i = 0; i < 5; i++) { aperta(&g, ACAO_PAUSA); aperta(&g, ACAO_PAUSA); }   /* pausa e despausa depressa */
+    CONFERE(perto(g.t, parou2 - GAME_REVOLTA));
 
     Game_play(&g);                            /* pausar logo no começo: não volta antes dele */
     frame(&g, 0, 0);
@@ -799,9 +1010,10 @@ static void teste_opcoes_texto(void)
     char texto[512];
     Opcoes_write(&a, texto, sizeof(texto));
 
-    Opcoes b = { .velocidade = 5, .volume = 80 };
+    Opcoes b = { .velocidade = 5, .volume = 80, .vsync = true };
     Opcoes_read(&b, texto, strlen(texto));
     CONFERE(b.velocidade == 8 && b.precisao && b.canhoto && !b.mostrar_fps);
+    CONFERE(!b.vsync);                        /* desligado em "a" */
     CONFERE(b.volume == 30 && b.organizar == ORGANIZAR_ARTISTA && b.som_erro);
 
     const char estranho[] = "velocidade = 99\nvolume = -5\nlixo\n";
@@ -1733,6 +1945,7 @@ int main(void)
     teste_opcoes_e_voltar();
     teste_modo_de_escolha();
     teste_pedido_de_remapear();
+    teste_pedido_de_calibrar();
 
     teste_acerto_sem_palhetada();
     teste_fora_da_janela();
@@ -1743,6 +1956,11 @@ int main(void)
     teste_multiplicador();
     teste_star_power();
     teste_frase_com_erro_nao_conta();
+    teste_frase_perdida_com_sustain();
+    teste_erro_atrasado_na_frase();
+    teste_frase_perdida_no_mesmo_frame();
+    teste_erro_no_som();
+    teste_erro_frenetico_com_folga();
     teste_fim_da_musica();
     teste_relogio_externo();
     teste_despausar_volta();

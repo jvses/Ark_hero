@@ -44,11 +44,11 @@ typedef enum {
 typedef enum {
     ID_JOGAR, ID_PRATICA, ID_CONFIG, ID_SAIR,
     ID_CONTROLES, ID_VELOCIDADE, ID_PRECISAO, ID_PENALIDADE, ID_JULGAMENTO, ID_AJUSTE,
-    ID_CANHOTO, ID_FPS, ID_VOLUME, ID_SOM_ERRO, ID_IDIOMA,
+    ID_CANHOTO, ID_FPS, ID_VSYNC, ID_VOLUME, ID_SOM_ERRO, ID_SILENCIAR, ID_IDIOMA,
     ID_JOGADOR,      /* tela de controles: de qual jogador é a configuração */
     ID_PROCURAR,     /* lista de músicas: procurar de novo nas pastas */
     ID_ORGANIZAR,    /* lista de músicas: por pasta, título ou artista */
-    ID_VOLTAR, ID_RESTAURAR, ID_ANALOGICO, ID_FRONTAIS,
+    ID_VOLTAR, ID_RESTAURAR, ID_ANALOGICO, ID_FRONTAIS, ID_CALIBRAR,
     ID_AUDIO_TESTE, ID_AUDIO_CARREGAR, ID_AUDIO_TOCAR,
     ID_CONTINUAR, ID_REINICIAR, ID_SAIR_MENU,
     ID_DEMO,         /* a música de demonstração, sem áudio */
@@ -93,13 +93,15 @@ typedef struct {
     int  velocidade;    /* 1..10: quão rápido as notas descem */
     bool canhoto;       /* inverte a ordem das faixas */
     bool mostrar_fps;
+    bool vsync;         /* esperar a tela a cada frame (desligado: o FPS mostra o limite do aparelho) */
     bool precisao;      /* modo precisão: janela de acerto mais curta */
     bool penalidade;    /* apertar sem nota quebra o combo */
     bool mostrar_julgamento;   /* "Perfeito / Bom / Errou" na pista */
     int  ajuste_ms;     /* ajuste de tempo: + = as notas chegam antes (compensa o atraso do som) */
     int  organizar;     /* lista de músicas: ORGANIZAR_PASTAS, _TITULO, _ARTISTA */
     int  volume;        /* 0..100 */
-    bool som_erro;      /* o instrumento "engasga" quando o jogador erra */
+    bool som_erro;      /* errando: o som de guitarra desafinada, em loop até o próximo acerto */
+    bool silenciar;     /* errando: a faixa do instrumento dele fica em silêncio até o próximo acerto */
     char idioma[16];    /* código do arquivo assets/lang/<codigo>.txt; "pt" = o embutido */
     char conta[4][24];  /* a última conta de cada jogador ("" = convidado) */
 } Opcoes;
@@ -134,6 +136,14 @@ typedef struct {
 #define GAME_SP_MINIMO       0.50f   /* para ativar, o medidor precisa de 50% */
 #define GAME_SP_DURACAO      16.0f   /* segundos para o medidor cheio esvaziar */
 
+/* o erro, no som */
+#define GAME_ERRO_SOM_SEGURA 1.5     /* o som de erro segue até isso depois do último erro (s), se não vier acerto */
+#define GAME_ERRO_FRENETICO  8.0     /* notas por segundo em volta: a partir daqui, o som de erro frenético */
+#define GAME_ERRO_CALMO      7.0     /* ...e ele só volta ao normal abaixo disto (perto de 8, a contagem
+                                        oscila uma nota a cada nota que entra ou sai: sem a folga, o som
+                                        trocaria duas vezes por nota) */
+enum { ERRO_SOM_NADA, ERRO_SOM_NORMAL, ERRO_SOM_FRENETICO };
+
 /* ---------------------------------------------------------------------------
  * Eventos: tudo o que aconteceu no frame. A pontuação (score.c, depois a
  * Lua) e o draw reagem a eles. A lista é zerada no começo de cada update.
@@ -165,6 +175,7 @@ typedef enum {
     PEDIDO_RESTAURAR_CONTROLES,
     PEDIDO_TROCAR_ANALOGICO,
     PEDIDO_TROCAR_FRONTAIS,
+    PEDIDO_CALIBRAR_WHAMMY,      /* do jogador controles_jogador */
     PEDIDO_AUDIO_CARREGAR,       /* tela de áudio: decodificar a música de teste */
     PEDIDO_AUDIO_TOCAR,          /* tela de áudio: tocar / pausar */
     PEDIDO_ABRIR_MUSICA,         /* pedido_indice = música: o main.c lê o notes.chart e chama Game_open_chart */
@@ -261,7 +272,6 @@ typedef struct {
     /* star power */
     float    sp_medidor;       /* 0..1 */
     bool     sp_ativo;
-    bool     sp_frase_falhou;  /* errou alguma nota da frase atual */
 
     /* para os efeitos do draw (ele anima a partir de "quando aconteceu") */
     double   acerto_t[5];      /* t do último acerto em cada faixa */
@@ -278,6 +288,11 @@ typedef struct {
     long     recorde_anterior;
 
     int      volta_pct;        /* prática: porcentagem de notas da última volta (-1 = nenhuma ainda) */
+
+    /* errando: desde o último erro (nota perdida ou toque sem nota) e até o próximo acerto */
+    bool     errando;
+    double   erro_t;           /* t do último erro */
+    bool     erro_frenetico;   /* as notas em volta passaram de GAME_ERRO_FRENETICO (e não caíram abaixo de GAME_ERRO_CALMO) */
 
     /* modo guitarra (judge.c): a palhetada que ainda espera os trastes certos */
     double   palhetada_t;      /* quando (-1 = nenhuma) */
@@ -420,6 +435,9 @@ const char *Game_key_text(const Game *g, int i);   /* o que a tecla i escreve (a
 void Game_add_language(Game *g, const char *codigo, const char *nome);
 int  Game_language_index(const Game *g);   /* o escolhido, na lista */
 
+/* um aviso curto na tela, vindo da plataforma (texto = chave de tradução, N_()) */
+void Game_aviso(Game *g, const char *texto);
+
 /* músicas (chamadas pelo main.c) */
 void Game_clear_songs(Game *g);
 void Game_add_song(Game *g, const SongIni *ini, const char *nome_pasta, const char *grupo);
@@ -427,6 +445,7 @@ void Game_set_record(Game *g, int musica, long pontos, const char *nome, int ins
 void Game_songs_done(Game *g);    /* depois de acrescentar: monta o menu */
 bool Game_open_chart(Game *g, const char *texto, size_t tamanho);   /* vai para a preparação */
 void Game_audio_ready(Game *g, bool ok, double duracao);            /* carga terminou: começa */
+void Game_audio_refused(Game *g, const char *motivo);               /* a música não pode tocar: volta, com o aviso */
 
 /* Para o draw (e para os testes) */
 const Menu *Game_menu(const Game *g);            /* menu visível agora, ou NULL */
@@ -438,6 +457,12 @@ int         Game_n_jogando(const Game *g);       /* jogadores ativos */
 int         Game_vez_teclado(const Game *g);     /* preparação: de quem é a vez no teclado (-1 = ninguém) */
 bool        Game_teclado_livre(const Game *g, int k);   /* tela de jogadores: o teclado pode entrar no cartão k */
 bool        Game_praticando(const Game *g);      /* modo prática, com uma música de verdade */
+bool        Game_instrumento_mudo(const Game *g, int k);   /* a faixa do instrumento do jogador k fica em silêncio agora */
+/* o som de erro de agora: ERRO_SOM_*; em *instrumento, o de quem está errando
+   (para o tom do som). Frenético quando as notas em volta passam de
+   GAME_ERRO_FRENETICO por segundo, até caírem abaixo de GAME_ERRO_CALMO. */
+int         Game_som_de_erro(const Game *g, Instrumento *instrumento);
+double      Game_densidade(const Game *g, int k);   /* notas por segundo do jogador k, 1 s para cada lado de agora */
 double      Game_ritmo(const Game *g);           /* velocidade da música: 1 = normal */
 double      Game_secao_inicio(const Game *g, int i);   /* começo da seção i do chart (s) */
 

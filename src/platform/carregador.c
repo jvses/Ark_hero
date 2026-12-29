@@ -13,6 +13,12 @@
 #define DRMP3_FREE(p)       SDL_free(p)
 #include "dr_mp3.h"
 
+#include <stdio.h>
+#ifdef SDL_PLATFORM_WINDOWS
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #define LEITURA    4096                  /* frames lidos por vez de cada arquivo */
 #define SAIDA_MAX  (LEITURA * 4)         /* frames convertidos por vez (folga para reamostrar) */
 #define MARGEM     (AUDIO_TAXA / 10)     /* 100 ms a mais no fim, por segurança */
@@ -35,6 +41,7 @@ typedef struct {
     bool           mp3_aberto;
     SDL_AudioSpec  spec;     /* formato que a faixa entrega */
     Sint64         frames;   /* duração, em frames da própria faixa */
+    int            destino;  /* a saída onde ela é somada */
 } Fonte;
 
 static bool termina_com(const char *s, const char *fim)
@@ -160,10 +167,15 @@ static int le(Fonte *f, float *buf)
  *    é a decodificação, que ocupa o processador inteiro, roubar tempo da
  *    thread principal (a tela) e da do som. Por isso as threads da carga
  *    rodam com prioridade baixa: o sistema dá a vez para as outras primeiro.
- *  - pouca RAM: a soma em 32 bits ocupa o dobro da música pronta (uns 110 MB
- *    numa música de 5 minutos). Se ela passar de 1/4 da RAM, a soma é feita
- *    direto em 16 bits ("modo econômico"), cortando a cada faixa somada. Pode
- *    distorcer um pouco onde a mistura estoura, o que já é raro.
+ *  - pouca RAM (ou uma música muito longa): a soma em 32 bits ocupa o dobro
+ *    da música pronta (uns 110 MB numa música de 5 minutos). Antes de pedir a
+ *    memória, a carga olha quanto o sistema tem LIVRE de verdade (veja
+ *    cabe_na_memoria). Se a soma em 32 bits não couber, ela é feita direto em
+ *    16 bits ("modo econômico"), cortando a cada faixa somada: pode distorcer
+ *    um pouco onde a mistura estoura, o que já é raro. Se nem a música pronta
+ *    couber, a carga recusa (sem_espaco) em vez de tentar: no Linux a memória
+ *    pedida só é ocupada quando é escrita, e o sistema mataria o jogo no meio
+ *    da carga.
  * ------------------------------------------------------------------------- */
 typedef struct {
     Carregador   *c;
@@ -172,8 +184,9 @@ typedef struct {
     SDL_AtomicInt proxima;       /* próxima faixa sem dono */
     SDL_AtomicInt feitos;        /* frames de saída prontos, somando todas as faixas */
     Sint64        soma;          /* quantos frames ao todo (para o progresso) */
-    Sint32       *mix;           /* a soma em 32 bits... */
-    Sint16       *mix16;         /* ...ou direto em 16, no modo econômico */
+    Sint32       *mix[CARREGADOR_MAX_SAIDAS];     /* a soma em 32 bits de cada saída... */
+    Sint16       *mix16[CARREGADOR_MAX_SAIDAS];   /* ...ou direto em 16, no modo econômico */
+    int           n_saidas;
     Sint64        total;
     SDL_Mutex    *trava;         /* protege o mix e o fim */
     Sint64        fim;           /* a faixa mais longa decodificada */
@@ -199,11 +212,11 @@ static void decodifica(Trabalho *t, Fonte *f, float *ler, Sint16 *conv)
             if (n <= 0) break;
             /* somar é rápido perto de decodificar: uma trava só basta */
             SDL_LockMutex(t->trava);
-            if (t->mix) {
-                Sint32 *d = t->mix + pos * AUDIO_CANAIS;
+            if (t->mix[f->destino]) {
+                Sint32 *d = t->mix[f->destino] + pos * AUDIO_CANAIS;
                 for (Sint64 k = 0; k < n * AUDIO_CANAIS; k++) d[k] += conv[k];
             } else {
-                Sint16 *d = t->mix16 + pos * AUDIO_CANAIS;
+                Sint16 *d = t->mix16[f->destino] + pos * AUDIO_CANAIS;
                 for (Sint64 k = 0; k < n * AUDIO_CANAIS; k++) {
                     const Sint32 v = (Sint32)d[k] + conv[k];
                     d[k] = (Sint16)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
@@ -265,15 +278,67 @@ static void falha(Carregador *c, const char *fmt, const char *detalhe)
     SDL_SetAtomicInt(&c->estado, CARGA_ERRO);
 }
 
-/* a soma em 32 bits caberia folgada na RAM? (ARKHERO_ECONOMICO=1 força o
-   modo econômico, para testar no PC) */
-static bool soma_em_16_bits(Sint64 frames)
+/* Memória livre de verdade, em MB: o que o sistema pode dar sem tirar de
+   ninguém (no Linux, o MemAvailable do /proc/meminfo, que já conta o cache
+   de arquivos que pode ser descartado). -1 = o sistema não diz. */
+int Carregador_free_memory_mb(void)
 {
-    const char *forcado = SDL_getenv("ARKHERO_ECONOMICO");
-    if (forcado && SDL_strcmp(forcado, "1") == 0) return true;
-    const Sint64 bytes = frames * AUDIO_CANAIS * (Sint64)sizeof(Sint32);
-    const Sint64 ram   = (Sint64)SDL_GetSystemRAM() * 1024 * 1024;   /* 0 = não sabe: confia */
-    return ram > 0 && bytes > ram / 4;
+#if defined(SDL_PLATFORM_WINDOWS)
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof(m);
+    if (GlobalMemoryStatusEx(&m)) return (int)(m.ullAvailPhys / (1024 * 1024));
+#elif defined(SDL_PLATFORM_LINUX)
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) {
+        char linha[128];
+        long kb = -1;
+        while (fgets(linha, sizeof(linha), f))
+            if (SDL_sscanf(linha, "MemAvailable: %ld kB", &kb) == 1) break;
+        fclose(f);
+        if (kb >= 0) return (int)(kb / 1024);
+    }
+#endif
+    return -1;
+}
+
+/* Quanto da memória livre a carga pode usar: o resto fica para o sistema,
+   para o próprio jogo (texturas, o chart) e para o que mais estiver rodando. */
+#define RESERVA_MB      96    /* no mínimo isso fica livre... */
+#define RESERVA_FRACAO  0.20  /* ...ou 20% do que estava livre, o que for maior */
+
+typedef enum { CABE_32, CABE_16, NAO_CABE } Cabe;
+
+/* a memória livre para a carga (ARKHERO_LIVRE_MB finge outra, para testar a recusa no PC) */
+static int livre_para_carga(void)
+{
+    const char *finge = SDL_getenv("ARKHERO_LIVRE_MB");
+    return (finge && *finge) ? SDL_atoi(finge) : Carregador_free_memory_mb();
+}
+
+/* A música (total frames, s16 estéreo, vezes o número de saídas) cabe? Com
+   folga para a soma em 32 bits, só para a pronta (16 bits), ou nem isso.
+   livre_mb < 0 = o sistema não diz: aí vale a regra antiga (32 bits até 1/4
+   da RAM). ARKHERO_ECONOMICO=1 força os 16 bits, para testar no PC. */
+static Cabe cabe_na_memoria(Sint64 frames, int livre_mb, int *usavel_mb)
+{
+    const Sint64 mb   = 1024 * 1024;
+    const Sint64 b16  = frames * AUDIO_CANAIS * (Sint64)sizeof(Sint16);
+    const Sint64 b32  = 2 * b16;
+    const char *forca = SDL_getenv("ARKHERO_ECONOMICO");
+    const bool economico = forca && SDL_strcmp(forca, "1") == 0;
+
+    if (livre_mb < 0) {   /* sem saber o que está livre: pela RAM total */
+        const Sint64 ram = (Sint64)SDL_GetSystemRAM() * mb;
+        *usavel_mb = -1;
+        return (economico || (ram > 0 && b32 > ram / 4)) ? CABE_16 : CABE_32;
+    }
+    Sint64 reserva = (Sint64)(livre_mb * RESERVA_FRACAO);
+    if (reserva < RESERVA_MB) reserva = RESERVA_MB;
+    const Sint64 usavel = ((Sint64)livre_mb - reserva) * mb;
+    *usavel_mb = (int)(usavel > 0 ? usavel / mb : 0);
+    if (b32 <= usavel && !economico) return CABE_32;
+    if (b16 <= usavel)               return CABE_16;
+    return NAO_CABE;
 }
 
 static int SDLCALL trabalha(void *dado)
@@ -291,6 +356,7 @@ static int SDLCALL trabalha(void *dado)
             SDL_Log("[carga] pulando %s: %s", c->arquivos[i], SDL_GetError());
             continue;
         }
+        fontes[abertas].destino = c->destino[i];
         const Fonte *f = &fontes[abertas++];
         const Sint64 saida = f->frames * AUDIO_TAXA / (f->spec.freq > 0 ? f->spec.freq : AUDIO_TAXA);
         if (saida > maior) maior = saida;
@@ -298,21 +364,45 @@ static int SDLCALL trabalha(void *dado)
     }
     if (abertas == 0) { falha(c, "nenhuma faixa de audio abriu (%s)", c->n ? c->arquivos[0] : "-"); return 0; }
 
-    /* 2. decodifica em paralelo, somando em 32 bits (ou em 16, com pouca RAM) */
+    /* 2. cabe? (medido agora: a música anterior já saiu, e os MP3 abertos já
+          estão na memória) */
+    const Sint64 total = maior + MARGEM;
+    const int livre_mb = livre_para_carga();
+    int usavel_mb = -1;
+    const Cabe cabe = cabe_na_memoria(total * c->n_saidas, livre_mb, &usavel_mb);   /* cada saída, uma música inteira */
+    const int precisa16 = (int)(total * c->n_saidas * AUDIO_CANAIS * (Sint64)sizeof(Sint16) / (1024 * 1024));
+    SDL_Log("[carga] %.1f min de musica em %d saida(s): %d MB prontos (%d MB na soma em 32 bits); livre %d MB, "
+            "a carga pode usar %d MB", (double)total / AUDIO_TAXA / 60.0, c->n_saidas, precisa16, 2 * precisa16,
+            livre_mb, usavel_mb);
+    if (cabe == NAO_CABE) {
+        for (int i = 0; i < abertas; i++) fecha(&fontes[i]);
+        c->sem_espaco = true;
+        SDL_snprintf(c->erro, sizeof(c->erro), "musica longa demais para a memoria livre (%d MB precisos, %d MB livres)",
+                     precisa16, usavel_mb);
+        SDL_Log("[carga] %s", c->erro);
+        SDL_SetAtomicInt(&c->estado, CARGA_ERRO);
+        return 0;
+    }
+
+    /* 3. decodifica em paralelo, somando em 32 bits (ou em 16, se for o que cabe) */
     Trabalho t;
     SDL_zero(t);
     t.c      = c;
     t.fontes = fontes;
     t.n      = abertas;
     t.soma   = soma;
-    t.total  = maior + MARGEM;
-    const bool economico = soma_em_16_bits(t.total);
-    if (economico) t.mix16 = SDL_calloc((size_t)t.total * AUDIO_CANAIS, sizeof(Sint16));
-    else           t.mix   = SDL_calloc((size_t)t.total * AUDIO_CANAIS, sizeof(Sint32));
+    t.total  = total;
+    t.n_saidas = c->n_saidas;
+    const bool economico = cabe == CABE_16;
+    bool alocou = true;
+    for (int k = 0; k < t.n_saidas; k++) {
+        if (economico) t.mix16[k] = SDL_calloc((size_t)t.total * AUDIO_CANAIS, sizeof(Sint16));
+        else           t.mix[k]   = SDL_calloc((size_t)t.total * AUDIO_CANAIS, sizeof(Sint32));
+        alocou = alocou && (t.mix[k] || t.mix16[k]);
+    }
     t.trava  = SDL_CreateMutex();
-    if ((!t.mix && !t.mix16) || !t.trava) {
-        SDL_free(t.mix);
-        SDL_free(t.mix16);
+    if (!alocou || !t.trava) {
+        for (int k = 0; k < t.n_saidas; k++) { SDL_free(t.mix[k]); SDL_free(t.mix16[k]); }
         SDL_DestroyMutex(t.trava);
         for (int i = 0; i < abertas; i++) fecha(&fontes[i]);
         falha(c, "sem memoria para %s", "a musica");
@@ -332,27 +422,27 @@ static int SDLCALL trabalha(void *dado)
     for (int i = 0; i < abertas; i++) fecha(&fontes[i]);
 
     if (SDL_GetAtomicInt(&c->cancelar) || SDL_GetAtomicInt(&t.sem_memoria)) {
-        SDL_free(t.mix);
-        SDL_free(t.mix16);
+        for (int k = 0; k < t.n_saidas; k++) { SDL_free(t.mix[k]); SDL_free(t.mix16[k]); }
         falha(c, "%s", SDL_GetAtomicInt(&c->cancelar) ? "carga cancelada" : "sem memoria na carga");
         return 0;
     }
 
-    /* 3. de 32 para 16 bits, no mesmo buffer: a amostra i (16 bits) é gravada
+    /* 4. de 32 para 16 bits, no mesmo buffer: a amostra i (16 bits) é gravada
        antes do ponto em que as próximas (32 bits) ainda vão ser lidas */
-    Sint16 *saida = economico ? t.mix16 : (Sint16 *)t.mix;
-    for (Sint64 i = 0; !economico && i < t.fim * AUDIO_CANAIS; i++) {
-        const Sint32 v = t.mix[i];
-        saida[i] = (Sint16)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+    for (int k = 0; k < t.n_saidas; k++) {
+        Sint16 *saida = economico ? t.mix16[k] : (Sint16 *)t.mix[k];
+        for (Sint64 i = 0; !economico && i < t.fim * AUDIO_CANAIS; i++) {
+            const Sint32 v = t.mix[k][i];
+            saida[i] = (Sint16)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+        }
+        Sint16 *menor = SDL_realloc(saida, (size_t)(t.fim > 0 ? t.fim : 1) * AUDIO_CANAIS * sizeof(Sint16));
+        c->pcm[k].amostras = menor ? menor : saida;
+        c->pcm[k].frames   = t.fim;
     }
-    Sint16 *menor = SDL_realloc(saida, (size_t)(t.fim > 0 ? t.fim : 1) * AUDIO_CANAIS * sizeof(Sint16));
-
-    c->pcm.amostras   = menor ? menor : saida;
-    c->pcm.frames     = t.fim;
     c->segundos       = (double)(SDL_GetTicksNS() - inicio) / 1e9;
     c->segundos_audio = (double)soma / AUDIO_TAXA;
-    SDL_Log("[carga] %d faixa(s) em %d thread(s) (%d nucleo(s), %d MB de RAM, soma em %d bits), "
-            "%.1f s de audio em %.2f s (%.0fx o tempo real)", abertas, criadas + 1, SDL_GetNumLogicalCPUCores(),
+    SDL_Log("[carga] %d faixa(s) em %d saida(s), %d thread(s) (%d nucleo(s), %d MB de RAM, soma em %d bits), "
+            "%.1f s de audio em %.2f s (%.0fx o tempo real)", abertas, t.n_saidas, criadas + 1, SDL_GetNumLogicalCPUCores(),
             SDL_GetSystemRAM(), economico ? 16 : 32, (double)t.fim / AUDIO_TAXA, c->segundos,
             c->segundos > 0 ? (double)soma / AUDIO_TAXA / c->segundos : 0.0);
     SDL_SetAtomicInt(&c->progresso, 1000);
@@ -369,16 +459,22 @@ static void espera_thread(Carregador *c)
     c->thread = NULL;
 }
 
-bool Carregador_start(Carregador *c, const char arquivos[][512], int n)
+bool Carregador_start(Carregador *c, const char arquivos[][512], const int *destino, int n, int n_saidas)
 {
     if (Carregador_state(c) == CARGA_ANDANDO) return false;
     espera_thread(c);
-    Pcm_free(&c->pcm);
+    for (int k = 0; k < CARREGADOR_MAX_SAIDAS; k++) Pcm_free(&c->pcm[k]);
 
     c->n = n < CARREGADOR_MAX_FAIXAS ? n : CARREGADOR_MAX_FAIXAS;
-    for (int i = 0; i < c->n; i++) SDL_strlcpy(c->arquivos[i], arquivos[i], sizeof(c->arquivos[i]));
-    c->erro[0]  = '\0';
-    c->segundos = 0.0;
+    c->n_saidas = n_saidas < 1 ? 1 : (n_saidas > CARREGADOR_MAX_SAIDAS ? CARREGADOR_MAX_SAIDAS : n_saidas);
+    for (int i = 0; i < c->n; i++) {
+        SDL_strlcpy(c->arquivos[i], arquivos[i], sizeof(c->arquivos[i]));
+        const int d = destino ? destino[i] : 0;
+        c->destino[i] = (d >= 0 && d < c->n_saidas) ? d : 0;
+    }
+    c->erro[0]    = '\0';
+    c->segundos   = 0.0;
+    c->sem_espaco = false;
     SDL_SetAtomicInt(&c->progresso, 0);
     SDL_SetAtomicInt(&c->cancelar, 0);
     SDL_SetAtomicInt(&c->estado, CARGA_ANDANDO);
@@ -401,12 +497,14 @@ float Carregador_progress(const Carregador *c)
     return SDL_GetAtomicInt((SDL_AtomicInt *)&c->progresso) / 1000.0f;
 }
 
-bool Carregador_take(Carregador *c, Pcm *saida)
+bool Carregador_take(Carregador *c, Pcm *saidas)
 {
     if (Carregador_state(c) != CARGA_PRONTO) return false;
     espera_thread(c);
-    *saida = c->pcm;
-    c->pcm = (Pcm){0};
+    for (int k = 0; k < c->n_saidas; k++) {
+        saidas[k]  = c->pcm[k];
+        c->pcm[k] = (Pcm){0};
+    }
     SDL_SetAtomicInt(&c->estado, CARGA_PARADO);
     return true;
 }
@@ -415,6 +513,6 @@ void Carregador_quit(Carregador *c)
 {
     SDL_SetAtomicInt(&c->cancelar, 1);
     espera_thread(c);
-    Pcm_free(&c->pcm);
+    for (int k = 0; k < CARREGADOR_MAX_SAIDAS; k++) Pcm_free(&c->pcm[k]);
     SDL_SetAtomicInt(&c->estado, CARGA_PARADO);
 }

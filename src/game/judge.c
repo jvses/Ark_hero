@@ -72,13 +72,11 @@ static void acerta(Game *g, Jogador *j, int i)
     j->soma_erro2 += erro * erro;
     emite(g, j, EV_ACERTO, i, erro);
 
-    if ((n->flags & NOTA_STAR) && fim_de_frase(j, i)) {
-        if (!j->sp_frase_falhou) {
-            j->sp_medidor += GAME_SP_FRASE;
-            if (j->sp_medidor > 1.0f) j->sp_medidor = 1.0f;
-            emite(g, j, EV_FRASE_STAR, i, 0.0);
-        }
-        j->sp_frase_falhou = false;
+    /* a última nota de uma frase que ninguém marcou como perdida: a frase vale */
+    if ((n->flags & NOTA_STAR) && fim_de_frase(j, i) && !(n->flags & NOTA_SP_PERDIDA)) {
+        j->sp_medidor += GAME_SP_FRASE;
+        if (j->sp_medidor > 1.0f) j->sp_medidor = 1.0f;
+        emite(g, j, EV_FRASE_STAR, i, 0.0);
     }
     avanca_proxima(j);
 }
@@ -93,9 +91,18 @@ static void erra(Game *g, Jogador *j, int i)
     j->ultimo_foi_erro     = true;
     emite(g, j, EV_ERRO, i, 0.0);
 
+    /* Frase perdida: a marca vai na frase inteira (as cores voltam ao normal, o
+       whammy nela não enche mais nada, e a última nota não dá o prêmio). Desde o
+       começo dela, porque um sustain longo da frase pode estar sendo segurado
+       por cima da nota que passou. Uma frase que já foi premiada (no modo
+       controle, a última nota pode ser acertada antes de uma anterior passar)
+       fica como está. */
     if (n->flags & NOTA_STAR) {
-        /* frase perdida; no fim dela, a próxima começa limpa */
-        j->sp_frase_falhou = !fim_de_frase(j, i);
+        int ini = i, fim = i;
+        while (ini > 0 && j->chart.notas[ini - 1].frase == n->frase) ini--;
+        while (fim + 1 < j->chart.n && j->chart.notas[fim + 1].frase == n->frase) fim++;
+        if (j->chart.notas[fim].estado != NOTA_ACERTADA)
+            for (int k = ini; k <= fim; k++) j->chart.notas[k].flags |= NOTA_SP_PERDIDA;
     }
 }
 
@@ -204,7 +211,7 @@ void Judge_sustains(Game *g, Jogador *j, uint32_t segurados, double dt)
         } else {
             emite(g, j, EV_SUSTAIN, i, dt);
             /* whammy num sustain de star power enche o medidor */
-            if ((n->flags & NOTA_STAR) && j->whammy > 0.2f) {
+            if ((n->flags & NOTA_STAR) && !(n->flags & NOTA_SP_PERDIDA) && j->whammy > 0.2f) {
                 j->sp_medidor += (float)dt * 0.08f * j->whammy;
                 if (j->sp_medidor > 1.0f) j->sp_medidor = 1.0f;
             }
